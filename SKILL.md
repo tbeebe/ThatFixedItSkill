@@ -24,7 +24,7 @@ Stop and tell the user instead of drafting if the conversation never reached a f
   "title": "...",
   "summary": "...",
   "tags": ["..."],
-  "ai_used": "Claude",
+  "ai_used": "Claude Opus 5.5",
   "messages": [
     {"role": "user", "content": "..."},
     {"role": "assistant", "content": "..."}
@@ -35,7 +35,7 @@ Stop and tell the user instead of drafting if the conversation never reached a f
 - **title**: the question someone would type into a search engine, at most 200 characters, with product and version. Base it on the topic, e.g. "Print Queue Driver Change in AIX 7.2" → "How do I change the driver used for an AIX 7.2 print queue?"
 - **summary**: Markdown, a few lines: the cause, the fix, how to verify it, and which versions it applies to.
 - **tags**: 3–6, including the product, the area and the version (max 10).
-- **ai_used**: always `"Claude"`, since the fix came from a Claude session.
+- **ai_used**: the Claude model you are running as, by its display name, e.g. `"Claude Opus 5.5"` or `"Claude Sonnet 5.5"`. Use the model this session actually runs on, not the example. If you can't tell which model you are, use `"Claude"`.
 - **messages**: a condensed, cleaned-up version of the conversation, not a raw transcript. Markdown is kept, so use code blocks for commands and output.
   - First user message: the environment (OS, versions), what they were trying to do, the symptoms and the **exact** error text.
   - Assistant message: the cause, then the working fix as numbered steps with the exact commands, then how to confirm it worked.
