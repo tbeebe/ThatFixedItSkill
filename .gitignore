@@ -1,0 +1,6 @@
+# Never commit keys, drafts or API responses
+token
+*.token
+*.response.json
+drafts/
+.env
