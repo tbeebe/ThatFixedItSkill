@@ -10,6 +10,7 @@ set -euo pipefail
 
 API="${THATFIXEDIT_API_URL:-https://thatfixedit.info/api}"
 TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/thatfixedit/token"
+USER_AGENT="ThatFixedItSkill/1.0 (+https://github.com/tbeebe/ThatFixedItSkill)"
 
 key="${THATFIXEDIT_API_KEY:-}"
 if [[ -z $key && -r $TOKEN_FILE ]]; then
@@ -27,7 +28,7 @@ api() {
   shift 3
   printf 'header = "Authorization: Bearer %s"\n' "$key" |
     curl -sS -K - -X "$method" -o "$out" -w '%{http_code}' \
-      -H 'Accept: application/json' "$@" "$API$path"
+      -A "$USER_AGENT" -H 'Accept: application/json' "$@" "$API$path"
 }
 
 show_error() {
@@ -40,6 +41,7 @@ show_error() {
   case $code in
     401) echo "hint: the key is missing, invalid or was reissued; update it." >&2 ;;
     429) echo "hint: too many failed key attempts from this IP; wait 15 minutes." >&2 ;;
+    403) echo "hint: if the body mentions error 1010, Cloudflare blocked the client signature, not the site." >&2 ;;
   esac
 }
 
