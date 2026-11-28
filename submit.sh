@@ -88,7 +88,9 @@ check_draft() {
     [ (if (.title // "" | length) == 0 then "title is missing" else empty end),
       (if (.title // "" | length) > 200 then "title is over 200 characters" else empty end),
       (if (.summary // "" | length) == 0 then "summary is missing" else empty end),
-      (if (.summary // "" | length) > 60000 then "summary is over 60,000 characters" else empty end),
+      (if (.summary // "" | utf8bytelength) > 60000 then "summary is over 60,000 bytes" else empty end),
+      (if ([.messages // [] | .[] | .content // "" | utf8bytelength] | add // 0) > 2000000
+         then "messages add up to over 2,000,000 bytes" else empty end),
       (if (.messages // [] | map(.role) | index("user")) == null then "messages needs a user message" else empty end),
       (if (.messages // [] | map(.role) | index("assistant")) == null then "messages needs an assistant message" else empty end),
       (if (.messages // [])[0].role != "user" then "the first message should be from the user" else empty end),
