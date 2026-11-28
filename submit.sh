@@ -6,6 +6,10 @@
 #   submit.sh --update <id> <draft>    replace title/summary/tags/ai_used/messages of fix <id> (keeps its status)
 #   submit.sh --list [n]               your n most recently changed fixes (default 10)
 #   submit.sh --messages [n]           your n newest messages from the site's admins (default 10)
+#   submit.sh --mark-read <id>         mark messages up to and including <id> as read
+#
+# New fixes are sent with an Idempotency-Key derived from the draft's contents, so
+# re-running the same unchanged draft (e.g. after a timeout) can't create a duplicate.
 #
 # The key comes from $THATFIXEDIT_API_KEY, or ~/.config/thatfixedit/token.
 # It is passed to curl on stdin so it never shows up in the process list.
@@ -13,7 +17,7 @@ set -euo pipefail
 
 API="${THATFIXEDIT_API_URL:-https://thatfixedit.info/api}"
 TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/thatfixedit/token"
-USER_AGENT="ThatFixedItSkill/1.1 (+https://github.com/tbeebe/ThatFixedItSkill)"
+USER_AGENT="ThatFixedItSkill/1.2 (+https://github.com/tbeebe/ThatFixedItSkill)"
 
 key="${THATFIXEDIT_API_KEY:-}"
 if [[ -z $key && -r $TOKEN_FILE ]]; then
@@ -45,12 +49,20 @@ show_error() {
     401) echo "hint: the key is missing, invalid or was reissued; update it." >&2 ;;
     403) echo "hint: if the body mentions error 1010, Cloudflare blocked the client signature, not the site." >&2 ;;
     404) echo "hint: no fix with that ID belongs to this account." >&2 ;;
-    409) echo "hint: the fix was changed (probably on the site) since it was read; re-read it and redo the change." >&2 ;;
+    409) if jq -e '.code == "request_in_progress"' "$body" >/dev/null 2>&1; then
+           echo "hint: the first attempt is still being processed; wait a moment and run the same command again." >&2
+         else
+           echo "hint: the fix was changed (probably on the site) since it was read; re-read it and redo the change." >&2
+         fi ;;
+    413) echo "hint: the request is over 3 MB; trim long output or files." >&2 ;;
     422) if jq -e '.code == "blocked_content"' "$body" >/dev/null 2>&1; then
            echo "hint: the hate-speech filter refused it. Remove or redact the listed words; do not retry unchanged." >&2
+         elif jq -e '.code == "idempotency_key_reused"' "$body" >/dev/null 2>&1; then
+           echo "hint: the idempotency key was reused with a different body; this should not happen, report it." >&2
          fi ;;
     429) echo "hint: too many failed key attempts from this IP; wait 15 minutes." >&2 ;;
-    5*)  echo "hint: do NOT resend blindly; it may have been saved. Run --list to check first." >&2 ;;
+    5*)  echo "hint: re-running the same UNCHANGED draft is safe (same idempotency key, no duplicate)." >&2
+         echo "      If you change the draft first, run --list to check it wasn't saved." >&2 ;;
   esac
 }
 
@@ -76,6 +88,7 @@ check_draft() {
     [ (if (.title // "" | length) == 0 then "title is missing" else empty end),
       (if (.title // "" | length) > 200 then "title is over 200 characters" else empty end),
       (if (.summary // "" | length) == 0 then "summary is missing" else empty end),
+      (if (.summary // "" | length) > 60000 then "summary is over 60,000 characters" else empty end),
       (if (.messages // [] | map(.role) | index("user")) == null then "messages needs a user message" else empty end),
       (if (.messages // [] | map(.role) | index("assistant")) == null then "messages needs an assistant message" else empty end),
       (if (.messages // [])[0].role != "user" then "the first message should be from the user" else empty end),
@@ -88,10 +101,14 @@ check_draft() {
     sed 's/^/  - /' <<< "$problems" >&2
     exit 2
   fi
+  if (( $(wc -c < "$draft") > 3000000 )); then
+    echo "error: draft is over the 3 MB request limit; trim long output or files." >&2
+    exit 2
+  fi
 }
 
 body=$(mktemp)
-trap 'rm -f "$body" "$body.patch"' EXIT
+trap 'rm -f "$body" "$body.patch" "$body.hdr"' EXIT
 
 case ${1:-} in
   --check)
@@ -113,10 +130,18 @@ case ${1:-} in
     [[ $code == 2* ]] || { show_error "$code" "$body"; exit 1; }
     jq -r '"unread: \(.unread)",
       (.messages[] | "",
-        "[\(.created_at[0:16])] \(.kind | ascii_upcase)\(if .read then "" else " (unread)" end): \(.subject)",
+        "#\(.id) [\(.created_at[0:16])] \(.kind | ascii_upcase)\(if .read then "" else " (unread)" end): \(.subject)",
         .body,
         (if .note then "Admin note: \(.note)" else empty end),
         (if .fix_url then .fix_url else empty end))' "$body"
+    ;;
+
+  --mark-read)
+    up_to=${2:?usage: submit.sh --mark-read <id>}
+    [[ $up_to =~ ^[0-9]+$ ]] || { echo "error: message id must be a number" >&2; exit 2; }
+    code=$(api POST /messages/read "$body" -H 'Content-Type: application/json' --data "{\"up_to_id\": $up_to}")
+    [[ $code == 2* ]] || { show_error "$code" "$body"; exit 1; }
+    jq -r '"marked read: \(.marked), still unread: \(.unread)"' "$body"
     ;;
 
   --update)
@@ -140,7 +165,7 @@ case ${1:-} in
     ;;
 
   ""|-*)
-    sed -n '2,8s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,12s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
 
@@ -148,8 +173,13 @@ case ${1:-} in
     draft=$1
     check_draft "$draft"
     resp="${draft%.json}.response.json"
-    code=$(api POST /fixes "$resp" -H 'Content-Type: application/json' --data-binary "@$draft")
+    idem="tfi-skill-$(sha256sum "$draft" | cut -c1-64)"
+    code=$(api POST /fixes "$resp" -D "$body.hdr" -H 'Content-Type: application/json' \
+      -H "Idempotency-Key: $idem" --data-binary "@$draft")
     [[ $code == 2* ]] || { show_error "$code" "$resp"; exit 1; }
+    if grep -qi '^idempotent-replayed: *true' "$body.hdr"; then
+      echo "note:    this draft was already submitted; showing the original result (no duplicate made)."
+    fi
     show_result "$resp"
     echo "saved:   $resp"
     ;;
