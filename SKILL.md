@@ -41,6 +41,16 @@ Stop and tell the user instead of drafting if the conversation never reached a f
   - Assistant message: the cause, then the working fix as numbered steps with the exact commands, then how to confirm it worked.
   - Add a further user/assistant pair only when it helps a reader, e.g. an obvious approach that failed and why, or a follow-up question others will have.
   - Leave out tool-call noise, dead ends that teach nothing, and chit-chat.
+- **Files: use the real file, not what the chat showed.** When the fix includes a file created or edited in this session (a script, SQL, config), the chat often shows only a shortened preview with `...` or "N more lines". Always read the final version from disk and include its full contents in a code block, with the filename above it.
+  - Never put `...`, "etc." or "(N statements in total)" inside a code block in place of real lines. If a file is genuinely too large to include (over roughly 1.5 MB in total, the API limit is about 2 MB), include the meaningful part and say clearly in the text that it is shortened and what was cut.
+  - If the file no longer exists or was changed after the fix, tell the user and ask which version to use.
+  - For anything longer than a few dozen lines, do not retype it into the JSON. Write the message text to a temporary Markdown file, then build the draft with `jq` so the file goes in byte for byte, e.g.:
+    ```sh
+    jq -n --rawfile q question.md --rawfile a answer.md --arg title "..." --arg summary "..." --arg ai "Claude Opus 5.5" \
+      '{title:$title, summary:$summary, tags:["..."], ai_used:$ai,
+        messages:[{role:"user",content:$q},{role:"assistant",content:$a}]}' > ~/thatfixedit/drafts/<file>.json
+    ```
+  - The private-details pass in step 3 applies to the full file contents too.
 - Leave out `status` so the account setting decides, unless the user asked for a draft (`"draft"`) or to publish (`"published"`).
 - Never set `ack_sensitive` unless the user explicitly says to after seeing the server's warnings.
 
@@ -69,6 +79,7 @@ Run `~/.claude/skills/thatfixedit/submit.sh --check`.
 ## 6. Review with the user
 
 Show the draft readably: title, tags, summary, and the messages rendered as Markdown, followed by the list of replacements from step 3 and whether it will be a draft or live.
+For a long included file, show its first and last few lines and confirm that the code block in the draft has the same number of lines as the file on disk (say both numbers), so the user can see nothing was cut.
 Ask whether to submit. Do not submit until the user says yes in this conversation. If they want changes, edit the file and show it again.
 
 ## 7. Submit
