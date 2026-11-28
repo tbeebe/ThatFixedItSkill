@@ -39,4 +39,11 @@ Or export `THATFIXEDIT_API_KEY` in your shell profile. Check that it works:
 ## Files
 
 - `SKILL.md`: the instructions Claude follows.
-- `submit.sh`: checks the key (`--check`) or submits a reviewed draft file. Needs `bash`, `curl` and `jq`.
+- `submit.sh`: talks to the API. Needs `bash`, `curl` and `jq`.
+  - `--check`: the account, its draft/publish setting and unread messages
+  - `<draft.json>`: submit a new fix
+  - `--update <id> <draft.json>`: correct an existing fix in place (keeps its status, won't overwrite edits made on the site)
+  - `--list [n]`: your most recent fixes with their IDs
+  - `--messages [n]`: review decisions and notes from the site's admins
+
+To correct something already submitted, ask Claude to update it (for example `/thatfixedit update fix 136, the SQL was cut short`). The skill updates the existing page instead of posting a duplicate.

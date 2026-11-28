@@ -9,8 +9,16 @@ argument-hint: "<title of the fix>"
 
 Topic from the user: **$ARGUMENTS**
 
-Script: `~/.claude/skills/thatfixedit/submit.sh` (`--check` for the account, `<file>` to submit).
+Script: `~/.claude/skills/thatfixedit/submit.sh`
+- `--check`: the account, its draft/publish setting and unread admin messages
+- `<draft.json>`: submit a new fix
+- `--update <id> <draft.json>`: correct a fix that was already submitted (see step 8)
+- `--list [n]`: the user's most recently changed fixes, with IDs
+- `--messages [n]`: messages from the site's admins (review decisions)
+
 Drafts live in `~/thatfixedit/drafts/`.
+
+If the user is asking to correct or update something they already submitted, go to step 8 instead of creating a new fix.
 
 ## 1. Find the fix
 
@@ -37,6 +45,7 @@ Stop and tell the user instead of drafting if the conversation never reached a f
 - **tags**: 3–6, including the product, the area and the version (max 10).
 - **ai_used**: the Claude model you are running as, by its display name, e.g. `"Claude Opus 5.5"` or `"Claude Sonnet 5.5"`. Use the model this session actually runs on, not the example. If you can't tell which model you are, use `"Claude"`.
 - **messages**: a condensed, cleaned-up version of the conversation, not a raw transcript. Markdown is kept, so use code blocks for commands and output.
+  - **Always tag code blocks with their language** (```` ```sh ````, ```` ```sql ````, ```` ```powershell ````, ```` ```yaml ````). Tagged script and config blocks get a Download button on the site; untagged ones don't. Use ```` ```text ```` for command output and logs.
   - First user message: the environment (OS, versions), what they were trying to do, the symptoms and the **exact** error text.
   - Assistant message: the cause, then the working fix as numbered steps with the exact commands, then how to confirm it worked.
   - Add a further user/assistant pair only when it helps a reader, e.g. an obvious approach that failed and why, or a follow-up question others will have.
@@ -66,6 +75,8 @@ Before saving, replace anything that identifies the user's systems or organisati
 
 Keep the details someone needs to reproduce the fix: versions, commands, flags, file paths under system directories, error text.
 
+The site runs its own scan for IPs, emails, hostnames and secrets. It may flag the placeholder addresses above too; if so, tell the user that those warnings are about placeholders and are expected.
+
 ## 4. Save the draft
 
 Write it to `~/thatfixedit/drafts/<YYYY-MM-DD>-<slug>.json` (create the folder if needed; slug from the title, lowercase, hyphens).
@@ -86,7 +97,24 @@ Ask whether to submit. Do not submit until the user says yes in this conversatio
 
 Run `~/.claude/skills/thatfixedit/submit.sh <draft file>` and report:
 - the status and the URL (and the edit URL for drafts), plus `draft_reason` if there is one;
-- every warning, as a list.
+- every warning, as a list;
+- if it says **held for review**: an admin has to approve it before it can be published (the site's filter matched a word that is sometimes a slur, such as "tranny" for a transmission). The decision arrives in `--messages`.
 
-Each submission creates a new entry. If it was saved as a draft because of warnings, do not resubmit with `ack_sensitive`; point the user to the edit URL to fix or publish it on the site, so no duplicate is created.
-If the script fails, explain the error (401 bad or reissued key, 415 not JSON, 422 the listed validation errors, 429 wait 15 minutes), fix the draft if it was a 422, and ask before trying again.
+Each submission creates a new entry, so never send the same draft twice:
+- If it was saved as a draft because of warnings, do not resubmit with `ack_sensitive`. Point the user to the edit URL, or fix the draft and use `--update` (step 8).
+- If the request timed out or returned a 5xx error, it may still have been saved. Run `--list` and check before doing anything else.
+- If it failed with `blocked_content`, show the listed words and where they are, and do not retry until they have been removed. Repeated attempts are reported to the admins.
+
+For other errors, explain them (401 bad or reissued key, 415 not JSON, 422 the listed validation errors, 429 wait 15 minutes), fix the draft if it was a 422, and ask before trying again.
+
+## 8. Correct a fix that was already submitted
+
+Use this when the user wants to fix, improve or update an earlier submission (for example, a file was cut short). Do not post a new fix to replace it.
+
+1. Find its ID: from the `id` in the earlier `*.response.json` next to the draft, or from `submit.sh --list`. If more than one could match, ask the user which.
+2. Build a corrected draft as in steps 2–4 (same JSON shape; reuse and edit the earlier draft file if it exists).
+3. Show the user what changes (step 6) and say that it will replace the title, summary, tags, AI used and the whole conversation of fix `<id>`, keeping its current draft/published status.
+4. After the user says yes, run `submit.sh --update <id> <draft file>` and report the result as in step 7.
+
+`--update` checks the fix's current version first, so a 409 error means it was edited on the site in the meantime. Tell the user, and ask whether to overwrite those edits before running it again.
+Deleting a fix is not supported by the skill; the user can delete it on the site.
