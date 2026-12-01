@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Talk to the thatfixedit.info API.
+# Talk to a ThatFixedIt server's API: your own install, or the public one at thatfixedit.info.
 #
 # Setup
-#   submit.sh --connect [name]          start connecting this machine: prints a link and code to approve
-#   submit.sh --connect-wait            wait for the approval and save the key (up to 15 minutes)
+#   submit.sh --connect --url <server> [name]   connect this machine to a server: prints a link and code to approve
+#   submit.sh --connect-wait            wait for the approval, save the key and make that server the default
+#   submit.sh --site [url]              show which server is used (and whether there's a key for it), or switch
 #   submit.sh --check                   show the account, its default status and unread messages
 #
-# Before writing (no key needed)
+# Before writing (no key needed on a public server)
 #   submit.sh --search "<words>" [n]    search published fixes for an existing answer
 #   submit.sh --show <id>               one published fix: summary, worked count, comments
 #
@@ -22,25 +23,92 @@
 #   submit.sh --unworked <id>           take that back
 #   submit.sh --comment <id> <file.md> [--ack-sensitive]   comment on a published fix
 #
+# Which server: --url <server> on any command, else $THATFIXEDIT_URL, else the one saved by
+# --connect-wait or --site (~/.config/thatfixedit/url), else https://thatfixedit.info.
+# Servers must be https://, except http://localhost, 127.0.0.1 and [::1]. Other plain-http
+# servers need THATFIXEDIT_ALLOW_HTTP=1, because the key then crosses the network unencrypted.
+#
+# Each server has its own key file, ~/.config/thatfixedit/token-<host>, so a key is only ever sent
+# to the server that issued it. $THATFIXEDIT_API_KEY or $THATFIXEDIT_TOKEN_FILE override that.
+# The key is passed to curl on stdin so it never shows up in the process list, and never printed.
+#
 # New fixes are sent with an Idempotency-Key derived from the draft's contents, so
 # re-running the same unchanged draft (e.g. after a timeout) can't create a duplicate.
-#
-# The key comes from $THATFIXEDIT_API_KEY, or ~/.config/thatfixedit/token
-# ($THATFIXEDIT_TOKEN_FILE picks another file, e.g. a separate key for the MCP server).
-# It is passed to curl on stdin so it never shows up in the process list, and never printed.
 set -euo pipefail
 
-BASE="${THATFIXEDIT_URL:-https://thatfixedit.info}"
-API="$BASE/api"
+DEFAULT_URL="https://thatfixedit.info"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/thatfixedit"
-TOKEN_FILE="${THATFIXEDIT_TOKEN_FILE:-$CONF_DIR/token}"
-PENDING_FILE="$TOKEN_FILE.connect-pending.json"
-USER_AGENT="ThatFixedItSkill/1.3 (+https://github.com/tbeebe/ThatFixedItSkill)"
+URL_FILE="$CONF_DIR/url"
+USER_AGENT="ThatFixedItSkill/1.4 (+https://github.com/tbeebe/ThatFixedItSkill)"
 
-case $BASE in
-  https://*) ;;
-  *) echo "error: $BASE is not https://; the key would be sent unencrypted." >&2; exit 2 ;;
-esac
+# Pull "--url <server>" out of the arguments, wherever it is.
+url_arg=""
+args=()
+while (( $# )); do
+  if [[ $1 == --url ]]; then
+    url_arg=${2:?usage: --url <server, e.g. https://fixes.example.com>}
+    shift 2
+  else
+    args+=("$1")
+    shift
+  fi
+done
+set -- "${args[@]+"${args[@]}"}"
+
+# normalize_url URL: drop trailing slashes and a trailing /api; refuse what isn't a plain server address.
+normalize_url() {
+  local u=$1
+  [[ $u =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || u="https://$u"
+  u=${u%/}; u=${u%/api}; u=${u%/}
+  if [[ ! $u =~ ^(https?)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+    echo "error: '$1' doesn't look like a server address (e.g. https://fixes.example.com)." >&2
+    return 2
+  fi
+  local scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[2]}
+  if [[ $scheme == http ]]; then
+    case ${host,,} in
+      localhost|127.0.0.1|\[::1\]) ;;
+      *) if [[ ${THATFIXEDIT_ALLOW_HTTP:-} != 1 ]]; then
+           echo "error: $u is plain http://, so the key would cross the network unencrypted." >&2
+           echo "       Use https:// (recommended), or set THATFIXEDIT_ALLOW_HTTP=1 if you accept that risk." >&2
+           return 2
+         fi
+         echo "warning: $u is plain http://; the key is sent unencrypted (THATFIXEDIT_ALLOW_HTTP=1)." >&2 ;;
+    esac
+  fi
+  printf '%s\n' "$u"
+}
+
+# host_id URL: the host (and port) as a file-name-safe string, e.g. fixes.example.com or localhost_8080.
+host_id() {
+  local h=${1#*://}
+  h=${h%%/*}
+  h=${h,,}
+  printf '%s\n' "${h//[^a-z0-9.-]/_}"
+}
+
+if [[ -n $url_arg ]]; then
+  BASE=$(normalize_url "$url_arg"); SITE_FROM="--url"
+elif [[ -n ${THATFIXEDIT_URL:-} ]]; then
+  BASE=$(normalize_url "$THATFIXEDIT_URL"); SITE_FROM="THATFIXEDIT_URL"
+elif [[ -r $URL_FILE && -s $URL_FILE ]]; then
+  BASE=$(normalize_url "$(tr -d '[:space:]' < "$URL_FILE")"); SITE_FROM="saved in $URL_FILE"
+else
+  BASE=$DEFAULT_URL; SITE_FROM="default (no server set; use --connect --url <server>)"
+fi
+API="$BASE/api"
+
+if [[ -n ${THATFIXEDIT_TOKEN_FILE:-} ]]; then
+  TOKEN_FILE=$THATFIXEDIT_TOKEN_FILE
+  PENDING_FILE="$TOKEN_FILE.connect-pending.json"
+else
+  TOKEN_FILE="$CONF_DIR/token-$(host_id "$BASE")"
+  # Keys saved before per-server files existed were always for thatfixedit.info.
+  if [[ $BASE == "$DEFAULT_URL" && ! -e $TOKEN_FILE && -e $CONF_DIR/token ]]; then
+    TOKEN_FILE="$CONF_DIR/token"
+  fi
+  PENDING_FILE="$CONF_DIR/connect-pending.json"
+fi
 
 key=""
 load_key() {
@@ -49,7 +117,8 @@ load_key() {
     key=$(tr -d '[:space:]' < "$TOKEN_FILE")
   fi
   if [[ -z $key ]]; then
-    echo "error: no API key. Run: submit.sh --connect   (or create a key at $BASE/account" >&2
+    echo "error: no API key for $BASE ($SITE_FROM)." >&2
+    echo "       Run: submit.sh --connect --url <your server>   (or create a key at $BASE/account" >&2
     echo "       and put it in $TOKEN_FILE with chmod 600, or export THATFIXEDIT_API_KEY)." >&2
     exit 2
   fi
@@ -61,7 +130,7 @@ api() {
   shift 3
   printf 'header = "Authorization: Bearer %s"\n' "$key" |
     curl -sS -K - -X "$method" -o "$out" -w '%{http_code}' \
-      -A "$USER_AGENT" -H 'Accept: application/json' "$@" "$API$path"
+      -A "$USER_AGENT" -H 'Accept: application/json' "$@" "$API$path" || true
 }
 
 # pub METHOD PATH OUTFILE [extra curl args...]  -> same, without the key (public and connect endpoints)
@@ -69,7 +138,7 @@ pub() {
   local method=$1 path=$2 out=$3
   shift 3
   curl -sS -X "$method" -o "$out" -w '%{http_code}' \
-    -A "$USER_AGENT" -H 'Accept: application/json' "$@" "$API$path"
+    -A "$USER_AGENT" -H 'Accept: application/json' "$@" "$API$path" || true
 }
 
 # public_get PATH OUTFILE: read a public endpoint without the key; on a members-only
@@ -97,6 +166,7 @@ show_error() {
     msg=$(head -c 500 "$body")
   [[ -n $msg ]] && echo "$msg" >&2
   case $code in
+    000) echo "hint: could not reach $BASE. Check the address (submit.sh --site) and that the server is running." >&2 ;;
     401) echo "hint: the key is missing, invalid or was revoked. Run --connect, or create a new key on the Account page." >&2 ;;
     403) if [[ $c == https_required ]]; then
            echo "hint: the request went over plain HTTP. Revoke that key on the Account page and create a new one." >&2
@@ -188,12 +258,19 @@ trap 'rm -f "$body" "$body.patch" "$body.hdr"' EXIT
 
 case ${1:-} in
   --connect)
-    name=${2:-"Claude Code skill ($(hostname -s 2>/dev/null || echo this machine))"}
+    name=${2:-"Claude Code skill ($(hostname -s 2>/dev/null || hostname 2>/dev/null || echo this machine))"}
+    echo "server: $BASE ($SITE_FROM)"
     code=$(pub POST /connect "$body" -H 'Content-Type: application/json' \
       --data "$(jq -n --arg n "$name" '{client_name: $n}')")
-    [[ $code == 2* ]] || { show_error "$code" "$body"; exit 1; }
-    mkdir -p "$(dirname "$TOKEN_FILE")"
-    (umask 077; jq --argjson now "$(date +%s)" '{device_code, interval, expires_at: ($now + .expires_in)}' "$body" > "$PENDING_FILE")
+    if [[ $code != 2* ]] || ! jq -e '.device_code' "$body" >/dev/null 2>&1; then
+      [[ $code == 000 ]] && echo "error: could not reach $BASE. Check the address and that the server is running." >&2
+      [[ $code == 2* ]] && echo "error: $BASE answered, but not like a ThatFixedIt server. Check the address." >&2
+      [[ $code != 2* && $code != 000 ]] && show_error "$code" "$body"
+      exit 1
+    fi
+    mkdir -p "$(dirname "$PENDING_FILE")" "$(dirname "$TOKEN_FILE")"
+    (umask 077; jq --argjson now "$(date +%s)" --arg url "$BASE" --arg tf "$TOKEN_FILE" \
+      '{device_code, interval, expires_at: ($now + .expires_in), url: $url, token_file: $tf}' "$body" > "$PENDING_FILE")
     jq -r '.message, "",
       "Approve here: \(.verification_url_complete)",
       "Code:         \(.user_code)   (expires in \(.expires_in / 60 | floor) minutes)", "",
@@ -205,6 +282,10 @@ case ${1:-} in
     device=$(jq -r '.device_code' "$PENDING_FILE")
     interval=$(jq -r '.interval // 5' "$PENDING_FILE")
     expires=$(jq -r '.expires_at' "$PENDING_FILE")
+    # Finish against the server --connect was started on, whatever is the default now.
+    BASE=$(jq -r '.url // empty' "$PENDING_FILE"); BASE=${BASE:-$DEFAULT_URL}; API="$BASE/api"
+    TOKEN_FILE=$(jq -r --arg d "$TOKEN_FILE" '.token_file // $d' "$PENDING_FILE")
+    echo "waiting for approval on $BASE ..."
     while (( $(date +%s) < expires )); do
       sleep "$interval"
       code=$(pub POST /connect/token "$body" -H 'Content-Type: application/json' \
@@ -215,10 +296,14 @@ case ${1:-} in
         (umask 077; jq -r '.api_key' "$body" > "$TOKEN_FILE")
         chmod 600 "$TOKEN_FILE"
         rm -f "$PENDING_FILE"
-        jq -r '"Connected as \(.display_name) (\(.username)). Key \"\(.key_name)\" saved to '"$TOKEN_FILE"'.",
+        (umask 077; printf '%s\n' "$BASE" > "$URL_FILE")
+        jq -r '"Connected to '"$BASE"' as \(.display_name) (\(.username)). Key \"\(.key_name)\" saved to '"$TOKEN_FILE"'.",
                "API submissions are saved as: \(.default_status)"' "$body"
+        echo "$BASE is now this machine's default server (saved in $URL_FILE)."
         [[ -f $TOKEN_FILE.old ]] && echo "The previous key was kept in $TOKEN_FILE.old; revoke it on the Account page if it's no longer used."
         [[ -n ${THATFIXEDIT_API_KEY:-} ]] && echo "note: THATFIXEDIT_API_KEY is set and takes precedence over the saved key; unset it to use the new one."
+        [[ -n ${THATFIXEDIT_URL:-} && $(normalize_url "$THATFIXEDIT_URL") != "$BASE" ]] &&
+          echo "note: THATFIXEDIT_URL is set to another server and takes precedence; unset it to use $BASE."
         exit 0
       fi
       case $c in
@@ -232,6 +317,29 @@ case ${1:-} in
     rm -f "$PENDING_FILE"
     echo "The code expired before it was approved. Run --connect again." >&2
     exit 1
+    ;;
+
+  --site)
+    if [[ -n ${2:-} ]]; then
+      new=$(normalize_url "$2")
+      mkdir -p "$CONF_DIR"
+      (umask 077; printf '%s\n' "$new" > "$URL_FILE")
+      BASE=$new; SITE_FROM="saved in $URL_FILE"
+      if [[ -z ${THATFIXEDIT_TOKEN_FILE:-} ]]; then
+        TOKEN_FILE="$CONF_DIR/token-$(host_id "$BASE")"
+        [[ $BASE == "$DEFAULT_URL" && ! -e $TOKEN_FILE && -e $CONF_DIR/token ]] && TOKEN_FILE="$CONF_DIR/token"
+      fi
+      [[ -n ${THATFIXEDIT_URL:-} ]] && echo "note: THATFIXEDIT_URL is set and takes precedence over the saved server."
+    fi
+    echo "server:   $BASE"
+    echo "from:     $SITE_FROM"
+    if [[ -n ${THATFIXEDIT_API_KEY:-} ]]; then
+      echo "key:      from THATFIXEDIT_API_KEY"
+    elif [[ -s $TOKEN_FILE ]]; then
+      echo "key:      $TOKEN_FILE"
+    else
+      echo "key:      none yet. Run: submit.sh --connect --url $BASE"
+    fi
     ;;
 
   --search)
@@ -260,6 +368,7 @@ case ${1:-} in
 
   --check)
     load_key
+    echo "server: $BASE ($SITE_FROM)"
     code=$(api GET /me "$body")
     [[ $code == 2* ]] || { show_error "$code" "$body"; exit 1; }
     jq . "$body"
@@ -348,7 +457,7 @@ case ${1:-} in
     ;;
 
   ""|-*)
-    sed -n '2,30s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,/^set -e/{/^#/s/^# \{0,1\}//p;}' "$0" >&2
     exit 2
     ;;
 

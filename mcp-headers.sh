@@ -1,16 +1,36 @@
 #!/usr/bin/env bash
-# headersHelper for the thatfixedit.info MCP server in Claude Code.
+# headersHelper for a ThatFixedIt server's MCP endpoint in Claude Code.
 # Prints {"Authorization": "Bearer <key>"} from a key file (plain bash, no jq needed), so the key never has to be
 # stored in Claude Code's config. Claude Code runs it on every connection and on a 401.
 #
 #   claude mcp add-json --scope user thatfixedit \
-#     '{"type":"http","url":"https://thatfixedit.info/mcp","headersHelper":"~/.claude/skills/thatfixedit/mcp-headers.sh"}'
+#     '{"type":"http","url":"https://<your server>/mcp","headersHelper":"~/.claude/skills/thatfixedit/mcp-headers.sh"}'
 #
-# Key file: $THATFIXEDIT_TOKEN_FILE, else ~/.config/thatfixedit/mcp-token, else ~/.config/thatfixedit/token.
+# Which server's key: the MCP server's URL if Claude Code passes it ($CLAUDE_CODE_MCP_SERVER_URL),
+# else $THATFIXEDIT_URL, else the server saved by submit.sh (~/.config/thatfixedit/url), else thatfixedit.info.
+# Key file: $THATFIXEDIT_TOKEN_FILE, else mcp-token-<host>, else token-<host> (both in ~/.config/thatfixedit).
+# A key is only ever sent to the server it was saved for.
 set -euo pipefail
 
 dir="${XDG_CONFIG_HOME:-$HOME/.config}/thatfixedit"
-for f in "${THATFIXEDIT_TOKEN_FILE:-}" "$dir/mcp-token" "$dir/token"; do
+url=${CLAUDE_CODE_MCP_SERVER_URL:-${THATFIXEDIT_URL:-}}
+if [[ -z $url && -s $dir/url ]]; then
+  url=$(tr -d '[:space:]' < "$dir/url")
+fi
+url=${url:-https://thatfixedit.info}
+
+# Same host id as submit.sh: host[:port], lower case, unsafe characters as _.
+[[ $url == *://* ]] || url="https://$url"
+host=${url#*://}
+host=${host%%/*}
+host=${host,,}
+host=${host//[^a-z0-9.-]/_}
+
+files=("${THATFIXEDIT_TOKEN_FILE:-}" "$dir/mcp-token-$host" "$dir/token-$host")
+# Files saved before per-server keys existed were always for thatfixedit.info.
+[[ $host == thatfixedit.info ]] && files+=("$dir/mcp-token" "$dir/token")
+
+for f in "${files[@]}"; do
   if [[ -n $f && -r $f ]]; then
     key=$(tr -d '[:space:]' < "$f")
     # Keys are tfi_ plus hex, so they need no JSON escaping; refuse anything else.
@@ -23,6 +43,6 @@ for f in "${THATFIXEDIT_TOKEN_FILE:-}" "$dir/mcp-token" "$dir/token"; do
   fi
 done
 
-# No key: send no auth header, so read-only tools still work on a public site.
+# No key: send no auth header, so read-only tools still work on a public server.
 echo '{}'
-echo "thatfixedit mcp-headers.sh: no key file found in $dir" >&2
+echo "thatfixedit mcp-headers.sh: no key for $host in $dir (run: submit.sh --connect --url <server>)" >&2

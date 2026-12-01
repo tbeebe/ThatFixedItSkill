@@ -1,15 +1,16 @@
 ---
 name: thatfixedit
-description: Write up the issue solved in this session as a thatfixedit.info entry (a Q&A, a script or an article), review it with the user, then submit it through the API.
+description: Write up the issue solved in this session as a ThatFixedIt entry (a Q&A, a script or an article), review it with the user, then submit it through the API of the user's ThatFixedIt server (their own install or thatfixedit.info).
 disable-model-invocation: true
 argument-hint: "<title of the fix>"
 ---
 
-# Submit this session's fix to thatfixedit.info
+# Submit this session's fix to ThatFixedIt
 
 Topic from the user: **$ARGUMENTS**
 
 Script: `~/.claude/skills/thatfixedit/submit.sh` (run it with no arguments for the full list)
+Server: whatever `submit.sh --site` reports. It is usually the user's own ThatFixedIt install, not thatfixedit.info; never assume thatfixedit.info, and use the server's address (not thatfixedit.info) when you mention its pages.
 - `--connect` / `--connect-wait`: set up a key by approving it on the site (step 5)
 - `--check`: the account, its draft/publish setting and unread messages
 - `--search "<words>"` / `--show <id>`: look for an existing fix (step 1)
@@ -107,10 +108,13 @@ Write it to `~/thatfixedit/drafts/<YYYY-MM-DD>-<slug>.json` (create the folder i
 
 Run `~/.claude/skills/thatfixedit/submit.sh --check`.
 - It returns `default_status`: tell the user whether this will be saved as a **draft** or **published live**.
+- It starts by printing the server it used. If that isn't the server the user expects, stop and run `submit.sh --site` to show which server is set and where that setting came from.
 - If there is no key (or it was revoked), set one up with the user's approval, without anyone copying a key:
-  1. Run `submit.sh --connect` and give the user the link and code it prints. Ask them to open the link, check that the code matches and click **Approve**.
-  2. Run `submit.sh --connect-wait` (allow it up to 15 minutes; run it in the background or with a long timeout). It saves the key to `~/.config/thatfixedit/token` and never prints it.
-  3. If the user prefers, they can instead create a key on https://thatfixedit.info/account and save it to that file themselves. Never ask the user to paste a key into the chat.
+  1. If no server has been set yet (`--site` says "default"), ask the user for their ThatFixedIt server's address, e.g. `https://fixes.example.com`. The address isn't secret. Only use thatfixedit.info if they say so.
+  2. Run `submit.sh --connect --url <server>` and give the user the link and code it prints. Ask them to open the link, check that the code matches and click **Approve**.
+  3. Run `submit.sh --connect-wait` (allow it up to 15 minutes; run it in the background or with a long timeout). It saves the key to `~/.config/thatfixedit/token-<host>`, makes that server the default, and never prints the key.
+  4. If the user prefers, they can instead create a key on `<server>/account`, save it to the file `--site` names, and run `submit.sh --site <server>`. Never ask the user to paste a key into the chat.
+- A plain `http://` server other than localhost is refused, because the key would cross the network unencrypted. Tell the user to put the server behind HTTPS. Only if they explicitly accept the risk, run the command with `THATFIXEDIT_ALLOW_HTTP=1`.
 
 ## 6. Review with the user
 
