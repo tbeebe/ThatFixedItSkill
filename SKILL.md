@@ -10,7 +10,7 @@ argument-hint: "<title of the fix>"
 Topic from the user: **$ARGUMENTS**
 
 Script: `~/.claude/skills/thatfixedit/submit.sh` (run it with no arguments for the full list)
-Server: whatever `submit.sh --site` reports. It is usually the user's own ThatFixedIt install, not thatfixedit.info; never assume thatfixedit.info, and use the server's address (not thatfixedit.info) when you mention its pages.
+Server: whatever `submit.sh --site` reports. It is usually the user's own ThatFixedIt install. There is no default server: if none is set, every command stops without contacting anything. Never pick a server yourself, never suggest or use thatfixedit.info unless the user types that themselves, and use the server's address when you mention its pages.
 - `--connect` / `--connect-wait`: set up a key by approving it on the site (step 5)
 - `--check`: the account, its draft/publish setting and unread messages
 - `--search "<words>"` / `--show <id>`: look for an existing fix (step 1)
@@ -108,9 +108,10 @@ Write it to `~/thatfixedit/drafts/<YYYY-MM-DD>-<slug>.json` (create the folder i
 
 Run `~/.claude/skills/thatfixedit/submit.sh --check`.
 - It returns `default_status`: tell the user whether this will be saved as a **draft** or **published live**.
-- It starts by printing the server it used. If that isn't the server the user expects, stop and run `submit.sh --site` to show which server is set and where that setting came from.
+- If it says no server is set, go straight to setting up a key below; nothing was contacted.
+- Otherwise it starts by printing the server it used. If that isn't the server the user expects, stop and run `submit.sh --site` to show which server is set and where that setting came from.
 - If there is no key (or it was revoked), set one up with the user's approval, without anyone copying a key:
-  1. If no server has been set yet (`--site` says "default"), ask the user for their ThatFixedIt server's address, e.g. `https://fixes.example.com`. The address isn't secret. Only use thatfixedit.info if they say so.
+  1. If no server is set yet (`--site` says "none set", or a command says "no ThatFixedIt server is set"), ask the user for their ThatFixedIt server's address and wait for their answer. Don't offer an example that is a real site, and don't suggest thatfixedit.info. The address isn't secret.
   2. Run `submit.sh --connect --url <server>` and give the user the link and code it prints. Ask them to open the link, check that the code matches and click **Approve**.
   3. Run `submit.sh --connect-wait` (allow it up to 15 minutes; run it in the background or with a long timeout). It saves the key to `~/.config/thatfixedit/token-<host>`, makes that server the default, and never prints the key.
   4. If the user prefers, they can instead create a key on `<server>/account`, save it to the file `--site` names, and run `submit.sh --site <server>`. Never ask the user to paste a key into the chat.

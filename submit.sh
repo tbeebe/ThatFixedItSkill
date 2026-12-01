@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Talk to a ThatFixedIt server's API: your own install, or the public one at thatfixedit.info.
+# Talk to the API of a ThatFixedIt server you choose (your own install, or the public thatfixedit.info).
 #
 # Setup
 #   submit.sh --connect --url <server> [name]   connect this machine to a server: prints a link and code to approve
@@ -24,7 +24,8 @@
 #   submit.sh --comment <id> <file.md> [--ack-sensitive]   comment on a published fix
 #
 # Which server: --url <server> on any command, else $THATFIXEDIT_URL, else the one saved by
-# --connect-wait or --site (~/.config/thatfixedit/url), else https://thatfixedit.info.
+# --connect-wait or --site (~/.config/thatfixedit/url). There is no default: with none of those,
+# every command stops without contacting anything (--connect asks for the address if run in a terminal).
 # Servers must be https://, except http://localhost, 127.0.0.1 and [::1]. Other plain-http
 # servers need THATFIXEDIT_ALLOW_HTTP=1, because the key then crosses the network unencrypted.
 #
@@ -36,7 +37,9 @@
 # re-running the same unchanged draft (e.g. after a timeout) can't create a duplicate.
 set -euo pipefail
 
-DEFAULT_URL="https://thatfixedit.info"
+# There is deliberately no default server: nothing is contacted until the user names one.
+# Only keys saved by versions before per-server files are tied to this address (see set_site).
+LEGACY_URL="https://thatfixedit.info"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/thatfixedit"
 URL_FILE="$CONF_DIR/url"
 USER_AGENT="ThatFixedItSkill/1.4 (+https://github.com/tbeebe/ThatFixedItSkill)"
@@ -88,26 +91,44 @@ host_id() {
   printf '%s\n' "${h//[^a-z0-9.-]/_}"
 }
 
-if [[ -n $url_arg ]]; then
-  BASE=$(normalize_url "$url_arg"); SITE_FROM="--url"
-elif [[ -n ${THATFIXEDIT_URL:-} ]]; then
-  BASE=$(normalize_url "$THATFIXEDIT_URL"); SITE_FROM="THATFIXEDIT_URL"
-elif [[ -r $URL_FILE && -s $URL_FILE ]]; then
-  BASE=$(normalize_url "$(tr -d '[:space:]' < "$URL_FILE")"); SITE_FROM="saved in $URL_FILE"
-else
-  BASE=$DEFAULT_URL; SITE_FROM="default (no server set; use --connect --url <server>)"
-fi
-API="$BASE/api"
-
-if [[ -n ${THATFIXEDIT_TOKEN_FILE:-} ]]; then
-  TOKEN_FILE=$THATFIXEDIT_TOKEN_FILE
-  PENDING_FILE="$TOKEN_FILE.connect-pending.json"
-else
-  TOKEN_FILE="$CONF_DIR/token-$(host_id "$BASE")"
-  # Keys saved before per-server files existed were always for thatfixedit.info.
-  if [[ $BASE == "$DEFAULT_URL" && ! -e $TOKEN_FILE && -e $CONF_DIR/token ]]; then
-    TOKEN_FILE="$CONF_DIR/token"
+# set_site URL FROM: use URL as the server and pick its key file.
+set_site() {
+  BASE=$1; SITE_FROM=$2; API="$BASE/api"
+  if [[ -n ${THATFIXEDIT_TOKEN_FILE:-} ]]; then
+    TOKEN_FILE=$THATFIXEDIT_TOKEN_FILE
+  else
+    TOKEN_FILE="$CONF_DIR/token-$(host_id "$BASE")"
+    # Keys saved before per-server files existed were always for thatfixedit.info.
+    if [[ $BASE == "$LEGACY_URL" && ! -e $TOKEN_FILE && -e $CONF_DIR/token ]]; then
+      TOKEN_FILE="$CONF_DIR/token"
+    fi
   fi
+}
+
+# need_site: stop unless a server has been named (by --url, THATFIXEDIT_URL or a saved setting).
+need_site() {
+  [[ -n $BASE ]] && return 0
+  echo "error: no ThatFixedIt server is set, so nothing was contacted." >&2
+  echo "       Connect to your server first:  submit.sh --connect --url https://<your server>" >&2
+  echo "       (or pass --url <server> on this command, or set THATFIXEDIT_URL)." >&2
+  if [[ -e $CONF_DIR/token ]]; then
+    echo "       $CONF_DIR/token is a key from an earlier version, issued by $LEGACY_URL." >&2
+    echo "       To keep using that server, run:  submit.sh --site $LEGACY_URL" >&2
+  fi
+  exit 2
+}
+
+BASE=""; SITE_FROM="not set"; API=""; TOKEN_FILE=""
+if [[ -n $url_arg ]]; then
+  set_site "$(normalize_url "$url_arg")" "--url"
+elif [[ -n ${THATFIXEDIT_URL:-} ]]; then
+  set_site "$(normalize_url "$THATFIXEDIT_URL")" "THATFIXEDIT_URL"
+elif [[ -r $URL_FILE && -s $URL_FILE ]]; then
+  set_site "$(normalize_url "$(tr -d '[:space:]' < "$URL_FILE")")" "saved in $URL_FILE"
+fi
+if [[ -n ${THATFIXEDIT_TOKEN_FILE:-} ]]; then
+  PENDING_FILE="$THATFIXEDIT_TOKEN_FILE.connect-pending.json"
+else
   PENDING_FILE="$CONF_DIR/connect-pending.json"
 fi
 
@@ -258,7 +279,24 @@ body=$(mktemp)
 trap 'rm -f "$body" "$body.patch" "$body.hdr"' EXIT
 
 case ${1:-} in
+  --connect|--connect-wait|--site|"") ;;
+  -*) [[ $1 =~ ^--(search|show|check|list|messages|mark-read|worked|unworked|comment|update)$ ]] && need_site ;;
+  *) need_site ;;
+esac
+
+case ${1:-} in
   --connect)
+    if [[ -z $BASE ]]; then
+      if [[ -t 0 && -t 2 ]]; then
+        read -rp "Address of your ThatFixedIt server (e.g. https://fixes.example.com): " answer
+        [[ -n $answer ]] || { echo "No server given; nothing was contacted." >&2; exit 2; }
+        set_site "$(normalize_url "$answer")" "typed in"
+      else
+        echo "error: say which ThatFixedIt server to connect to; nothing was contacted." >&2
+        echo "       Run: submit.sh --connect --url https://<your server> [name]" >&2
+        exit 2
+      fi
+    fi
     name=${2:-"Claude Code skill ($(hostname -s 2>/dev/null || hostname 2>/dev/null || echo this machine))"}
     echo "server: $BASE ($SITE_FROM)"
     code=$(pub POST /connect "$body" -H 'Content-Type: application/json' \
@@ -284,7 +322,8 @@ case ${1:-} in
     interval=$(jq -r '.interval // 5' "$PENDING_FILE")
     expires=$(jq -r '.expires_at' "$PENDING_FILE")
     # Finish against the server --connect was started on, whatever is the default now.
-    BASE=$(jq -r '.url // empty' "$PENDING_FILE"); BASE=${BASE:-$DEFAULT_URL}; API="$BASE/api"
+    BASE=$(jq -r '.url // empty' "$PENDING_FILE"); API="$BASE/api"
+    [[ -n $BASE ]] || { rm -f "$PENDING_FILE"; echo "error: the pending request doesn't say which server it was for. Run --connect again." >&2; exit 2; }
     TOKEN_FILE=$(jq -r --arg d "$TOKEN_FILE" '.token_file // $d' "$PENDING_FILE")
     echo "waiting for approval on $BASE ..."
     while (( $(date +%s) < expires )); do
@@ -325,12 +364,13 @@ case ${1:-} in
       new=$(normalize_url "$2")
       mkdir -p "$CONF_DIR"
       (umask 077; printf '%s\n' "$new" > "$URL_FILE")
-      BASE=$new; SITE_FROM="saved in $URL_FILE"
-      if [[ -z ${THATFIXEDIT_TOKEN_FILE:-} ]]; then
-        TOKEN_FILE="$CONF_DIR/token-$(host_id "$BASE")"
-        [[ $BASE == "$DEFAULT_URL" && ! -e $TOKEN_FILE && -e $CONF_DIR/token ]] && TOKEN_FILE="$CONF_DIR/token"
-      fi
+      set_site "$new" "saved in $URL_FILE"
       [[ -n ${THATFIXEDIT_URL:-} ]] && echo "note: THATFIXEDIT_URL is set and takes precedence over the saved server."
+    fi
+    if [[ -z $BASE ]]; then
+      echo "server:   none set (nothing will be contacted until you choose one)"
+      echo "          Run: submit.sh --connect --url https://<your server>"
+      exit 0
     fi
     echo "server:   $BASE"
     echo "from:     $SITE_FROM"

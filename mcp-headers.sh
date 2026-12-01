@@ -7,7 +7,8 @@
 #     '{"type":"http","url":"https://<your server>/mcp","headersHelper":"~/.claude/skills/thatfixedit/mcp-headers.sh"}'
 #
 # Which server's key: the MCP server's URL if Claude Code passes it ($CLAUDE_CODE_MCP_SERVER_URL),
-# else $THATFIXEDIT_URL, else the server saved by submit.sh (~/.config/thatfixedit/url), else thatfixedit.info.
+# else $THATFIXEDIT_URL, else the server saved by submit.sh (~/.config/thatfixedit/url). With none of those it
+# sends no key at all (this script never contacts anything itself; Claude Code connects to the URL in its config).
 # Key file: $THATFIXEDIT_TOKEN_FILE, else mcp-token-<host>, else token-<host> (both in ~/.config/thatfixedit).
 # A key is only ever sent to the server it was saved for.
 set -euo pipefail
@@ -17,7 +18,11 @@ url=${CLAUDE_CODE_MCP_SERVER_URL:-${THATFIXEDIT_URL:-}}
 if [[ -z $url && -s $dir/url ]]; then
   url=$(tr -d '[:space:]' < "$dir/url")
 fi
-url=${url:-https://thatfixedit.info}
+if [[ -z $url ]]; then
+  echo '{}'
+  echo "thatfixedit mcp-headers.sh: no server set, so no key was sent (run: submit.sh --connect --url <server>)" >&2
+  exit 0
+fi
 
 # Same host id as submit.sh: host[:port], lower case, unsafe characters as _.
 [[ $url == *://* ]] || url="https://$url"

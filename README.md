@@ -27,9 +27,9 @@ Whether a submission is saved as a draft or published is decided by the
 git clone https://github.com/tbeebe/ThatFixedItSkill.git ~/.claude/skills/thatfixedit
 ```
 
-Connect it to your account on your server. Use your server's address; leave out `--url` only if you use
-thatfixedit.info itself. This prints a link and a code; approve it on the site and the key is saved without being
-shown or copied:
+Connect it to your account on your server. There is no default server: the skill contacts nothing until you name
+one, either with `--url` or by typing it when `--connect` asks. This prints a link and a code; approve it on the
+site and the key is saved without being shown or copied:
 
 ```bash
 ~/.claude/skills/thatfixedit/submit.sh --connect --url https://fixes.example.com
@@ -40,8 +40,8 @@ shown or copied:
 ```
 
 That saves the key to `~/.config/thatfixedit/token-fixes.example.com` (readable only by you) and makes the server
-this machine's default, so later commands don't need `--url`. If you don't run `--connect`, Claude asks for your
-server's address the first time you use `/thatfixedit`.
+this machine's default, so later commands don't need `--url`. If you skip this, the first `/thatfixedit` asks for
+your server's address before doing anything else.
 
 Or create a key yourself on `https://fixes.example.com/account` and save it:
 
@@ -61,7 +61,8 @@ Check that it works:
 - `submit.sh --site` shows which server is used, where that setting came from, and whether there's a key for it.
   `submit.sh --site <url>` switches the default.
 - The server is picked in this order: `--url <url>` on the command, then the `THATFIXEDIT_URL` environment variable,
-  then the saved default in `~/.config/thatfixedit/url`, then `https://thatfixedit.info`.
+  then the saved default in `~/.config/thatfixedit/url`. If none of those is set, every command stops without
+  contacting anything. The skill never connects to thatfixedit.info unless you give that address yourself.
 - Each server has its own key file (`token-<host>`), so you can use several servers and a key is only ever sent to
   the server that issued it.
 - Servers must use `https://`. `http://localhost`, `127.0.0.1` and `[::1]` are allowed for a server on the same
