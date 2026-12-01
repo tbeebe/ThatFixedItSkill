@@ -25,15 +25,16 @@
 # New fixes are sent with an Idempotency-Key derived from the draft's contents, so
 # re-running the same unchanged draft (e.g. after a timeout) can't create a duplicate.
 #
-# The key comes from $THATFIXEDIT_API_KEY, or ~/.config/thatfixedit/token.
+# The key comes from $THATFIXEDIT_API_KEY, or ~/.config/thatfixedit/token
+# ($THATFIXEDIT_TOKEN_FILE picks another file, e.g. a separate key for the MCP server).
 # It is passed to curl on stdin so it never shows up in the process list, and never printed.
 set -euo pipefail
 
 BASE="${THATFIXEDIT_URL:-https://thatfixedit.info}"
 API="$BASE/api"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/thatfixedit"
-TOKEN_FILE="$CONF_DIR/token"
-PENDING_FILE="$CONF_DIR/connect-pending.json"
+TOKEN_FILE="${THATFIXEDIT_TOKEN_FILE:-$CONF_DIR/token}"
+PENDING_FILE="$TOKEN_FILE.connect-pending.json"
 USER_AGENT="ThatFixedItSkill/1.3 (+https://github.com/tbeebe/ThatFixedItSkill)"
 
 case $BASE in
@@ -191,7 +192,7 @@ case ${1:-} in
     code=$(pub POST /connect "$body" -H 'Content-Type: application/json' \
       --data "$(jq -n --arg n "$name" '{client_name: $n}')")
     [[ $code == 2* ]] || { show_error "$code" "$body"; exit 1; }
-    mkdir -p "$CONF_DIR"
+    mkdir -p "$(dirname "$TOKEN_FILE")"
     (umask 077; jq --argjson now "$(date +%s)" '{device_code, interval, expires_at: ($now + .expires_in)}' "$body" > "$PENDING_FILE")
     jq -r '.message, "",
       "Approve here: \(.verification_url_complete)",
@@ -347,7 +348,7 @@ case ${1:-} in
     ;;
 
   ""|-*)
-    sed -n '2,29s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,30s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
 
