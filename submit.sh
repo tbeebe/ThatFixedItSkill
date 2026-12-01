@@ -59,6 +59,7 @@ set -- "${args[@]+"${args[@]}"}"
 normalize_url() {
   local u=$1
   [[ $u =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]] || u="https://$u"
+  u="$(printf %s "${u%%://*}" | tr '[:upper:]' '[:lower:]')://${u#*://}"
   u=${u%/}; u=${u%/api}; u=${u%/}
   if [[ ! $u =~ ^(https?)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; then
     echo "error: '$1' doesn't look like a server address (e.g. https://fixes.example.com)." >&2
