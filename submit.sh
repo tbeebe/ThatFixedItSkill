@@ -294,6 +294,12 @@ case ${1:-} in
       else
         echo "error: say which ThatFixedIt server to connect to; nothing was contacted." >&2
         echo "       Run: submit.sh --connect --url https://<your server> [name]" >&2
+        echo >&2
+        echo 'NOTE FOR AI ASSISTANTS (Claude Code and others) running this for a user:' >&2
+        echo '  Do not choose a server address yourself. Ask the user which ThatFixedIt server to connect to, e.g.' >&2
+        echo '  "What is the address of the ThatFixedIt server you want to connect to?", and wait for their answer.' >&2
+        echo '  Do not suggest, assume or default to thatfixedit.info, or reuse an address from earlier in the conversation,' >&2
+        echo '  unless the user types it in reply to that question. Then run this again with the address they gave.' >&2
         exit 2
       fi
     fi

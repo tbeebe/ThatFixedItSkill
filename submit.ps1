@@ -524,7 +524,14 @@ switch -Regex -CaseSensitive ($command) {
         Set-Site (Normalize-Url $answer) 'typed in'
       } else {
         Write-Err 'error: say which ThatFixedIt server to connect to; nothing was contacted.'
-        Stop-Script '       Run: submit.cmd --connect --url https://<your server> [name]'
+        Write-Err '       Run: submit.cmd --connect --url https://<your server> [name]'
+        Write-Err ''
+        Write-Err 'NOTE FOR AI ASSISTANTS (Claude Code and others) running this for a user:'
+        Write-Err '  Do not choose a server address yourself. Ask the user which ThatFixedIt server to connect to, e.g.'
+        Write-Err '  "What is the address of the ThatFixedIt server you want to connect to?", and wait for their answer.'
+        Write-Err '  Do not suggest, assume or default to thatfixedit.info, or reuse an address from earlier in the conversation,'
+        Write-Err '  unless the user types it in reply to that question. Then run this again with the address they gave.'
+        exit 2
       }
     }
     "server: $Base ($SiteFrom)"

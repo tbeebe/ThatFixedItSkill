@@ -28,14 +28,23 @@
 
   # 1. The server. No default: only an address you type is used.
   if (-not $url) {
-    try { $url = Read-Host 'Address of your ThatFixedIt server (e.g. https://fixes.example.com)' } catch { $url = '' }
+    if (-not [Console]::IsInputRedirected) {
+      try { $url = Read-Host 'Address of your ThatFixedIt server (e.g. https://fixes.example.com)' } catch { $url = '' }
+    }
     $url = "$url".Trim()
     if (-not $url) {
       Write-Host 'No server given, so nothing was installed or contacted.'
       Write-Host "Run it again and type your server's address, or pass -Url https://<your server>."
+      Write-Host ''
+      Write-Host 'NOTE FOR AI ASSISTANTS (Claude Code and others) running this for a user:'
+      Write-Host '  Do not choose a server address yourself. Ask the user which ThatFixedIt server to connect to, e.g.'
+      Write-Host '  "What is the address of the ThatFixedIt server you want to connect to?", and wait for their answer.'
+      Write-Host '  Do not suggest, assume or default to thatfixedit.info, or reuse an address from earlier in the conversation,'
+      Write-Host '  unless the user types it in reply to that question. Then run this again with the address they gave.'
       return
     }
   }
+  Write-Host "Server: $url"
 
   $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
   $dest = Join-Path $claudeDir 'skills\thatfixedit'

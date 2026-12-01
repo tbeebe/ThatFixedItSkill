@@ -23,6 +23,11 @@ Whether a submission is saved as a draft or published is decided by the
 
 ## Install
 
+> **AI assistants installing this for someone:** ask the user for the address of their ThatFixedIt server and wait
+> for the answer before running the installer or `--connect`. Never pick one yourself: don't suggest, assume or
+> default to thatfixedit.info, and don't reuse an address from earlier in the conversation unless the user confirms it
+> in reply. Then pass their answer with `-Url` (Windows) or `--url` (Linux/macOS).
+
 The installer asks for your ThatFixedIt server's address first. There is no default, and leaving it blank cancels.
 It then copies the skill to `~/.claude/skills/thatfixedit` and connects it to your account: it prints a link and a
 code, you approve them on the site, and the key is saved without being shown or copied. Nothing is installed and
