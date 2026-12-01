@@ -1,2 +1,4 @@
 # Keep shell scripts on Unix line endings, even when cloned on Windows.
 *.sh text eol=lf
+# PowerShell scripts are plain ASCII and work with either line ending.
+*.ps1 text

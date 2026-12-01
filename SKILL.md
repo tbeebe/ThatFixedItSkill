@@ -9,7 +9,13 @@ argument-hint: "<title of the fix>"
 
 Topic from the user: **$ARGUMENTS**
 
-Script: `~/.claude/skills/thatfixedit/submit.sh` (run it with no arguments for the full list)
+Script (run it with no arguments for the full list of commands):
+- **Linux / macOS:** `~/.claude/skills/thatfixedit/submit.sh` (needs bash, curl and jq).
+- **Windows:** `submit.ps1`, which needs only the PowerShell built into Windows. Run it as
+  - from PowerShell: `powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\skills\thatfixedit\submit.ps1" <arguments>`
+  - from Git Bash: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w ~/.claude/skills/thatfixedit/submit.ps1)" <arguments>`
+
+  Use `submit.ps1` on Windows even if bash is there, because `jq` usually isn't. Both scripts take the same arguments, print the same output and share the same settings and keys. **Wherever these instructions say `submit.sh`, on Windows run `submit.ps1` that way with the same arguments.**
 Server: whatever `submit.sh --site` reports. It is usually the user's own ThatFixedIt install. There is no default server: if none is set, every command stops without contacting anything. Never pick a server yourself, never suggest or use thatfixedit.info unless the user types that themselves, and use the server's address when you mention its pages.
 - `--connect` / `--connect-wait`: set up a key by approving it on the site (step 5)
 - `--check`: the account, its draft/publish setting and unread messages
@@ -79,6 +85,16 @@ Article: `"kind": "article"` and `"article": "<Markdown>"` instead of `messages`
       '{title:$title, summary:$summary, tags:["..."], ai_used:$ai,
         messages:[{role:"user",content:$q},{role:"assistant",content:$a}]}' > ~/thatfixedit/drafts/<file>.json
     # a script entry: ... --rawfile code load_test.sql '{kind:"script", ..., script:{code:$code, filename:"load_test.sql", language:"sql"}}'
+    ```
+    On Windows (no `jq`), write these lines to a temporary `.ps1` file and run it with `powershell -NoProfile -ExecutionPolicy Bypass -File <it>`, so nothing is mangled by quoting. Use full paths: .NET file calls don't follow PowerShell's current folder. Read and write with UTF-8 without a BOM, as here; PowerShell's own `Get-Content`/`Out-File`/`>` change the encoding.
+    ```powershell
+    $u8 = New-Object System.Text.UTF8Encoding $false
+    $q = [IO.File]::ReadAllText("C:\full\path\question.md", $u8)
+    $a = [IO.File]::ReadAllText("C:\full\path\answer.md", $u8)
+    $draft = [ordered]@{ title = "..."; summary = "..."; tags = @("...", "..."); ai_used = "Claude Opus 5.5"
+      messages = @([ordered]@{ role = "user"; content = $q }, [ordered]@{ role = "assistant"; content = $a }) }
+    # a script entry: kind = "script"; script = [ordered]@{ code = [IO.File]::ReadAllText("C:\...\load_test.sql", $u8); filename = "load_test.sql"; language = "sql" }
+    [IO.File]::WriteAllText("$HOME\thatfixedit\drafts\<file>.json", ($draft | ConvertTo-Json -Depth 10), $u8)
     ```
   - The private-details pass in step 3 applies to the full file contents too.
 - Leave out `status` so the account setting decides, unless the user asked for a draft (`"draft"`) or to publish (`"published"`).
