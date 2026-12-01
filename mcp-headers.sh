@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # headersHelper for the thatfixedit.info MCP server in Claude Code.
-# Prints {"Authorization": "Bearer <key>"} from a key file, so the key never has to be
+# Prints {"Authorization": "Bearer <key>"} from a key file (plain bash, no jq needed), so the key never has to be
 # stored in Claude Code's config. Claude Code runs it on every connection and on a 401.
 #
 #   claude mcp add-json --scope user thatfixedit \
@@ -13,9 +13,12 @@ dir="${XDG_CONFIG_HOME:-$HOME/.config}/thatfixedit"
 for f in "${THATFIXEDIT_TOKEN_FILE:-}" "$dir/mcp-token" "$dir/token"; do
   if [[ -n $f && -r $f ]]; then
     key=$(tr -d '[:space:]' < "$f")
-    if [[ -n $key ]]; then
-      jq -cn --arg k "$key" '{Authorization: ("Bearer " + $k)}'
+    # Keys are tfi_ plus hex, so they need no JSON escaping; refuse anything else.
+    if [[ $key =~ ^[A-Za-z0-9_-]+$ ]]; then
+      printf '{"Authorization":"Bearer %s"}\n' "$key"
       exit 0
+    elif [[ -n $key ]]; then
+      echo "thatfixedit mcp-headers.sh: $f does not look like an API key" >&2
     fi
   fi
 done

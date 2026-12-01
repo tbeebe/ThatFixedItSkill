@@ -74,5 +74,5 @@ THATFIXEDIT_TOKEN_FILE=~/.config/thatfixedit/mcp-token ~/.claude/skills/thatfixe
 claude mcp add-json --scope user thatfixedit '{"type":"http","url":"https://thatfixedit.info/mcp","headersHelper":"~/.claude/skills/thatfixedit/mcp-headers.sh"}'
 ```
 
-`mcp-headers.sh` reads `~/.config/thatfixedit/mcp-token` (falling back to the skill's `token`) each time Claude Code
+`mcp-headers.sh` needs only bash (no `jq`). It reads `~/.config/thatfixedit/mcp-token` (falling back to the skill's `token`) each time Claude Code
 connects. To rotate the key, connect again; to cut it off, revoke "Claude Code MCP" on your Account page.
