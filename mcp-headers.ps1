@@ -1,9 +1,10 @@
 # mcp-headers.ps1: the Windows version of mcp-headers.sh, a headersHelper for a ThatFixedIt server's MCP
 # endpoint in Claude Code. Prints {"Authorization": "Bearer <key>"} from a key file, so the key never has to be
 # stored in Claude Code's config. Needs only the PowerShell that comes with Windows.
+# Point headersHelper at mcp-headers.cmd, which runs this file whatever the execution policy:
 #
 #   claude mcp add-json --scope user thatfixedit '{"type":"http","url":"https://<your server>/mcp",
-#     "headersHelper":"powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/<you>/.claude/skills/thatfixedit/mcp-headers.ps1"}'
+#     "headersHelper":"C:/Users/<you>/.claude/skills/thatfixedit/mcp-headers.cmd"}'
 #
 # Which server's key: the MCP server's URL if Claude Code passes it ($env:CLAUDE_CODE_MCP_SERVER_URL),
 # else $env:THATFIXEDIT_URL, else the server saved by submit.ps1/submit.sh (~/.config/thatfixedit/url).
@@ -24,7 +25,7 @@ if (-not $url -and (Test-Path -LiteralPath $urlFile -PathType Leaf)) {
 }
 if (-not $url) {
   [Console]::Out.WriteLine('{}')
-  [Console]::Error.WriteLine('thatfixedit mcp-headers.ps1: no server set, so no key was sent (run: submit.ps1 --connect --url <server>)')
+  [Console]::Error.WriteLine('thatfixedit mcp-headers.ps1: no server set, so no key was sent (run: submit.cmd --connect --url <server>)')
   exit 0
 }
 
@@ -53,5 +54,5 @@ foreach ($f in $files) {
 
 # No key: send no auth header, so read-only tools still work on a public server.
 [Console]::Out.WriteLine('{}')
-[Console]::Error.WriteLine("thatfixedit mcp-headers.ps1: no key for $hostId in $dir (run: submit.ps1 --connect --url <server>)")
+[Console]::Error.WriteLine("thatfixedit mcp-headers.ps1: no key for $hostId in $dir (run: submit.cmd --connect --url <server>)")
 exit 0

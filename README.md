@@ -40,17 +40,22 @@ Or from a copy of this repository: `bash install.sh`. Add `--url https://fixes.e
 
 ### Windows
 
-Needs only the PowerShell built into Windows: no git, jq or bash. In PowerShell:
+Needs only what comes with Windows: no git, bash, curl or jq. In PowerShell:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/tbeebe/ThatFixedItSkill/main/install.ps1)))
+irm https://raw.githubusercontent.com/tbeebe/ThatFixedItSkill/main/install.ps1 | iex
 ```
 
-Or from a copy of this repository: `powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1`. Add
-`-Url https://fixes.example.com` to skip the question.
+To skip the question, pass the address (this form also takes `-Branch <name>`):
 
-On Windows the skill uses `submit.ps1` and `mcp-headers.ps1`, the PowerShell versions of the `.sh` scripts. They take
-the same arguments and share the same settings and keys.
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/tbeebe/ThatFixedItSkill/main/install.ps1))) -Url https://fixes.example.com
+```
+
+Run it again at any time to update. On Windows the skill uses `submit.ps1` and `mcp-headers.ps1`, the PowerShell
+versions of the `.sh` scripts, through `submit.cmd` and `mcp-headers.cmd`, which work whatever the script execution
+policy is. They take the same arguments and share the same settings and keys. If your organisation enforces signed
+scripts through Group Policy, ask your administrator to allow them.
 
 ### By hand
 
@@ -60,22 +65,22 @@ git clone https://github.com/tbeebe/ThatFixedItSkill.git ~/.claude/skills/thatfi
 ~/.claude/skills/thatfixedit/submit.sh --connect-wait
 ```
 
-On Windows, run `submit.ps1` the same way:
-`powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\skills\thatfixedit\submit.ps1" --connect --url https://fixes.example.com`,
-then the same with `--connect-wait`.
+On Windows, run `& "$HOME\.claude\skills\thatfixedit\submit.cmd" --connect --url https://fixes.example.com`, then the
+same with `--connect-wait`.
 
 Connecting saves the key to `~/.config/thatfixedit/token-fixes.example.com` (readable only by you) and makes that
 server this machine's default, so later commands don't need `--url`. If you skip connecting, the first
 `/thatfixedit` asks for your server's address before doing anything else.
 
 To use a key you created yourself on `https://fixes.example.com/account`, save it to that file and run
-`submit.sh --site https://fixes.example.com` (or `submit.ps1 --site ...`). On Linux/macOS:
+`submit.sh --site https://fixes.example.com`. On Windows, `submit.cmd --save-key --url https://fixes.example.com` asks
+for the key with a hidden prompt and does both. On Linux/macOS:
 
 ```bash
 mkdir -p ~/.config/thatfixedit && (umask 077; read -rsp "API key: " k; echo "$k" > ~/.config/thatfixedit/token-fixes.example.com; echo)
 ```
 
-Check that it works with `submit.sh --check` (or `submit.ps1 --check`).
+Check that it works with `submit.sh --check` (or `submit.cmd --check`).
 
 ### Choosing the server
 
@@ -93,10 +98,13 @@ Check that it works with `submit.sh --check` (or `submit.ps1 --check`).
 ## Files
 
 - `SKILL.md`: the instructions Claude follows.
-- `submit.sh` (Linux/macOS: bash, curl, jq) and `submit.ps1` (Windows: built-in PowerShell): talk to the API. Run either
-  with no arguments for every command, including `--search`, `--update`, `--list`, `--messages`, `--worked` and `--comment`.
+- `submit.sh`: talks to the API. Needs `bash`, `curl` and `jq`. Run it with no arguments for every command, including
+  `--search`, `--update`, `--list`, `--messages`, `--worked` and `--comment`.
+- `submit.ps1`: the same for Windows, with the same commands and settings. Needs only the Windows PowerShell 5.1 that
+  comes with Windows 10 and 11. It adds `--build` (assemble a draft from files, in place of `jq`) and `--save-key`.
+- `submit.cmd`, `mcp-headers.cmd`: run the `.ps1` of the same name without changing the script execution policy.
 - `mcp-headers.sh` / `mcp-headers.ps1`: give Claude Code the key for the server's MCP endpoint (see below).
-- `install.sh` / `install.ps1`: the installers.
+- `install.sh` / `install.ps1`: the installers for Linux/macOS and Windows.
 
 To correct something already submitted, ask Claude to update it (for example `/thatfixedit update fix 136, the SQL was cut short`). The skill updates the existing page instead of posting a duplicate.
 
@@ -118,20 +126,24 @@ THATFIXEDIT_TOKEN_FILE=~/.config/thatfixedit/mcp-token-fixes.example.com ~/.clau
 claude mcp add-json --scope user thatfixedit '{"type":"http","url":"https://fixes.example.com/mcp","headersHelper":"~/.claude/skills/thatfixedit/mcp-headers.sh"}'
 ```
 
-On Windows, in PowerShell, set the key file and connect with `submit.ps1`, then use the PowerShell helper with its full path:
+`mcp-headers.sh` needs only bash (no `jq`). Each time Claude Code connects, it works out the server (from the MCP
+URL if Claude Code passes it, else the skill's saved default) and reads `mcp-token-<host>`, falling back to the
+skill's `token-<host>`. To rotate the key, connect again; to cut it off, revoke "Claude Code MCP" on your Account page.
+
+On Windows, `mcp-headers.cmd` does the same job. In PowerShell (replace `fixes.example.com` with your server):
 
 ```powershell
 $env:THATFIXEDIT_TOKEN_FILE = "$HOME\.config\thatfixedit\mcp-token-fixes.example.com"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\skills\thatfixedit\submit.ps1" --connect --url https://fixes.example.com "Claude Code MCP"
-powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\skills\thatfixedit\submit.ps1" --connect-wait
-Remove-Item Env:THATFIXEDIT_TOKEN_FILE
 ```
-
 
 ```powershell
-claude mcp add-json --scope user thatfixedit '{"type":"http","url":"https://fixes.example.com/mcp","headersHelper":"powershell -NoProfile -ExecutionPolicy Bypass -File C:/Users/<you>/.claude/skills/thatfixedit/mcp-headers.ps1"}'
+& "$HOME\.claude\skills\thatfixedit\submit.cmd" --connect --url https://fixes.example.com "Claude Code MCP"
 ```
 
-`mcp-headers.sh` needs only bash (no `jq`); `mcp-headers.ps1` only PowerShell. Each time Claude Code connects, it works out the server (from the MCP
-URL if Claude Code passes it, else the skill's saved default) and reads `mcp-token-<host>`, falling back to the
-skill's `token-<host>`. To rotate the key, connect again; to cut it off, revoke "Claude Code MCP" on your Account page.
+```powershell
+& "$HOME\.claude\skills\thatfixedit\submit.cmd" --connect-wait
+```
+
+```powershell
+$helper = "$HOME\.claude\skills\thatfixedit\mcp-headers.cmd".Replace('\', '\\'); claude mcp add-json --scope user thatfixedit ('{"type":"http","url":"https://fixes.example.com/mcp","headersHelper":"' + $helper + '"}').Replace('"', '\"')
+```

@@ -25,7 +25,7 @@ while (( $# )); do
 done
 
 dest="$HOME/.claude/skills/thatfixedit"
-files=(SKILL.md README.md submit.sh mcp-headers.sh submit.ps1 mcp-headers.ps1)
+files=(SKILL.md README.md submit.sh mcp-headers.sh submit.ps1 mcp-headers.ps1 submit.cmd mcp-headers.cmd install.sh install.ps1)
 
 # 1. Check what submit.sh needs. Nothing is installed for you; you're told what's missing.
 missing=()

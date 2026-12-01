@@ -1,122 +1,86 @@
-# submit.ps1: the Windows version of submit.sh. Same commands, same files, same rules; needs only the
-# PowerShell that comes with Windows (5.1 or later). No jq, curl, git or bash needed.
+# Talk to the API of a ThatFixedIt server you choose (your own install, or the public thatfixedit.info) from
+# Windows. Needs only Windows PowerShell 5.1, which is part of Windows 10 and 11 (no bash, curl or jq).
+# Same commands and settings as submit.sh.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\skills\thatfixedit\submit.ps1" <command> ...
+# Setup
+#   submit.ps1 --connect --url <server> [name]   connect this machine to a server: prints a link and code to approve
+#   submit.ps1 --connect-wait            wait for the approval, save the key and make that server the default
+#   submit.ps1 --save-key --url <server> type or paste a key made on the server's Account page (hidden prompt)
+#   submit.ps1 --site [url]              show which server is used (and whether there's a key for it), or switch
+#   submit.ps1 --check                   show the account, its default status and unread messages
 #
-# Run it with no arguments for the list of commands. It shares ~/.config/thatfixedit with submit.sh,
-# so a key saved by either works for both.
+# Before writing (no key needed)
+#   submit.ps1 --search "<words>" [n]    search published fixes for an existing answer
+#   submit.ps1 --show <id>               one published fix: summary, worked count, comments
+#
+# Your fixes
+#   submit.ps1 <draft.json>              POST a new fix (chat, script or article); response saved as <draft>.response.json
+#   submit.ps1 --update <id> <draft>     change fix <id> to match the fields in <draft> (keeps its status)
+#   submit.ps1 --list [n]                your n most recently changed fixes (default 10)
+#   submit.ps1 --messages [n]            your n newest messages (admin decisions, comments; default 10)
+#   submit.ps1 --mark-read <id>          mark messages up to and including <id> as read
+#
+# Other people's fixes
+#   submit.ps1 --worked <id> [note]      say a published fix worked for you (note: where you tried it)
+#   submit.ps1 --unworked <id>           take that back
+#   submit.ps1 --comment <id> <file.md> [--ack-sensitive]   comment on a published fix
+#
+# Build a draft from files, byte for byte (instead of jq), then check it:
+#   submit.ps1 --build <out.json> --title "..." --summary "..." --tags "a,b,c" --ai "Claude Opus 5.5"
+#        --user question.md --assistant answer.md          (repeat the pair for more messages)
+#        [--summary-file s.md] [--status draft|published] [--kind chat|script|article]
+#        [--script-file load.sql [--script-filename load.sql] [--script-language sql]]
+#        [--article-file article.md]
+#
+# New fixes are sent with an Idempotency-Key derived from the draft's contents, so
+# re-running the same unchanged draft (e.g. after a timeout) can't create a duplicate.
+#
+# Which server: --url <server> on any command, else $env:THATFIXEDIT_URL, else the one saved by
+# --connect-wait, --save-key or --site (~\.config\thatfixedit\url). There is no default: with none of those,
+# every command that would contact a server stops first (--connect asks for the address if run in a terminal).
+# Servers must be https://, except http://localhost, 127.0.0.1 and [::1]. Other plain-http
+# servers need THATFIXEDIT_ALLOW_HTTP=1, because the key then crosses the network unencrypted.
+#
+# Each server has its own key file, ~\.config\thatfixedit\token-<host>, so a key is only ever sent to the
+# server that issued it. $env:THATFIXEDIT_API_KEY or $env:THATFIXEDIT_TOKEN_FILE override that.
+# The key is only ever sent in a request header from this process, and never printed.
+
+# PowerShell 7 lacks the JSON parser used below; hand over to Windows PowerShell, which is always there.
+if ($PSVersionTable.PSVersion.Major -ge 6) {
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @args
+  exit $LASTEXITCODE
+}
 
 $ErrorActionPreference = 'Stop'
-try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
+$ProgressPreference = 'SilentlyContinue'
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
-$Usage = @'
-Talk to the API of a ThatFixedIt server you choose (your own install, or the public thatfixedit.info).
+# Unquoted lists (a,b,c) arrive as arrays and numbers as ints; turn every argument back into a string.
+$argv = @($args | ForEach-Object { if ($_ -is [array]) { $_ -join ',' } else { "$_" } })
+# Pull "--url <server>" out of the arguments, wherever it is.
+$UrlArg = ''
+$rest = New-Object System.Collections.Generic.List[string]
+for ($i = 0; $i -lt $argv.Count; $i++) {
+  if ($argv[$i] -ceq '--url') {
+    if ($i + 1 -ge $argv.Count) { [Console]::Error.WriteLine('usage: --url <server, e.g. https://fixes.example.com>'); exit 2 }
+    $UrlArg = $argv[$i + 1]; $i++
+  } else { $rest.Add($argv[$i]) }
+}
+$argv = @($rest)
+function Get-Arg([int]$i) { if ($argv.Count -gt $i) { return $argv[$i] } return '' }
 
-Setup
-  submit.ps1 --connect --url <server> [name]   connect this machine to a server: prints a link and code to approve
-  submit.ps1 --connect-wait            wait for the approval, save the key and make that server the default
-  submit.ps1 --site [url]              show which server is used (and whether there's a key for it), or switch
-  submit.ps1 --check                   show the account, its default status and unread messages
-
-Before writing (no key needed on a public server)
-  submit.ps1 --search "<words>" [n]    search published fixes for an existing answer
-  submit.ps1 --show <id>               one published fix: summary, worked count, comments
-
-Your fixes
-  submit.ps1 <draft.json>              POST a new fix (chat, script or article); response saved as <draft>.response.json
-  submit.ps1 --update <id> <draft>     change fix <id> to match the fields in <draft> (keeps its status)
-  submit.ps1 --list [n]                your n most recently changed fixes (default 10)
-  submit.ps1 --messages [n]            your n newest messages (admin decisions, comments; default 10)
-  submit.ps1 --mark-read <id>          mark messages up to and including <id> as read
-
-Other people's fixes
-  submit.ps1 --worked <id> [note]      say a published fix worked for you (note: where you tried it)
-  submit.ps1 --unworked <id>           take that back
-  submit.ps1 --comment <id> <file.md> [--ack-sensitive]   comment on a published fix
-
-Which server: --url <server> on any command, else $env:THATFIXEDIT_URL, else the one saved by
---connect-wait or --site (~/.config/thatfixedit/url). There is no default: with none of those,
-every command stops without contacting anything (--connect asks for the address if run in a terminal).
-Servers must be https://, except http://localhost, 127.0.0.1 and [::1]. Other plain-http
-servers need THATFIXEDIT_ALLOW_HTTP=1, because the key then crosses the network unencrypted.
-
-Each server has its own key file, ~/.config/thatfixedit/token-<host>, so a key is only ever sent
-to the server that issued it. $env:THATFIXEDIT_API_KEY or $env:THATFIXEDIT_TOKEN_FILE override that.
-
-New fixes are sent with an Idempotency-Key derived from the draft's contents, so
-re-running the same unchanged draft (e.g. after a timeout) can't create a duplicate.
-'@
+function Write-Err([string]$m) { [Console]::Error.WriteLine($m) }
+function Stop-Script([string]$m, [int]$code = 2) { Write-Err $m; exit $code }
 
 # There is deliberately no default server: nothing is contacted until the user names one.
 # Only keys saved by versions before per-server files are tied to this address (see Set-Site).
 $LegacyUrl = 'https://thatfixedit.info'
-$CfgRoot = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
-$ConfDir = Join-Path $CfgRoot 'thatfixedit'
+$ConfRoot = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $HOME '.config' }
+$ConfDir = Join-Path $ConfRoot 'thatfixedit'
 $UrlFile = Join-Path $ConfDir 'url'
-$UserAgent = 'ThatFixedItSkill/1.4 (+https://github.com/tbeebe/ThatFixedItSkill; PowerShell)'
-$Utf8 = New-Object System.Text.UTF8Encoding $false
-
-function Say([string]$s) { [Console]::Out.WriteLine($s) }
-function Err([string]$s) { [Console]::Error.WriteLine($s) }
-function Fail([string]$s, [int]$code = 2) { Err $s; exit $code }
-
-# P OBJ NAME: a property of a parsed JSON object, or $null when it isn't there.
-function P($o, [string]$n) {
-  # (Arrays are returned with a leading comma so PowerShell doesn't turn a one-item list into a single value.)
-  if ($null -ne $o -and $o -is [psobject] -and $o.PSObject.Properties[$n]) { $v = $o.$n; if ($v -is [array]) { return , $v }; return $v }
-  return $null
-}
-function Or($v, $d) {
-  if ($null -eq $v -or ($v -isnot [array] -and "$v" -eq '')) { $v = $d }
-  if ($v -is [array]) { return , $v }; return $v
-}
-# .NET file calls resolve relative paths against the process directory, not PowerShell's; resolve them first.
-function Full-Path([string]$p) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p) }
-function Read-Text([string]$p) { return [IO.File]::ReadAllText((Full-Path $p), $Utf8) }
-function Write-Text([string]$p, [string]$s) { [IO.File]::WriteAllText((Full-Path $p), $s, $Utf8) }
-function From-Json([string]$t) {
-  if (-not $t) { return $null }
-  try { return ($t | ConvertFrom-Json) } catch { return $null }
-}
-function To-Json($o) { return ($o | ConvertTo-Json -Depth 20 -Compress) }
-# Dates: PowerShell 7 turns ISO date strings into DateTime; print them as the API sent them (to the minute).
-function Str16($v) {
-  if ($v -is [datetime]) { return $v.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm') }
-  $s = [string]$v; if ($s.Length -gt 16) { return $s.Substring(0, 16) }; return $s
-}
-function Now-Unix { return [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
-
-# Make a file readable only by the current user (the Windows equivalent of chmod 600).
-function Protect-File([string]$p) {
-  if ($env:OS -eq 'Windows_NT') {
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    & icacls.exe $p /inheritance:r /grant:r "${me}:F" *> $null
-  } else {
-    & chmod 600 $p
-  }
-}
-# Write a secret: create the file empty, lock it down, then fill it.
-function Write-Secret([string]$p, [string]$s) {
-  $d = Split-Path -Parent $p
-  if ($d -and -not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
-  Write-Text $p ''
-  Protect-File $p
-  Write-Text $p $s
-}
-
-# ---- arguments: pull "--url <server>" out, wherever it is ----
-$UrlArg = ''
-$Rest = New-Object System.Collections.Generic.List[string]
-for ($i = 0; $i -lt $args.Count; $i++) {
-  if ($args[$i] -eq '--url') {
-    if ($i + 1 -ge $args.Count) { Fail 'usage: --url <server, e.g. https://fixes.example.com>' }
-    $UrlArg = [string]$args[$i + 1]; $i++
-  } else {
-    $Rest.Add([string]$args[$i])
-  }
-}
-function A([int]$n) { if ($Rest.Count -gt $n) { return $Rest[$n] }; return '' }
-$Cmd = A 0
+$UserAgent = 'ThatFixedItSkill/1.4 (+https://github.com/tbeebe/ThatFixedItSkill)'
+$Utf8 = New-Object Text.UTF8Encoding($false)
+$Invariant = [Globalization.CultureInfo]::InvariantCulture
 
 # Normalize-Url URL: drop trailing slashes and a trailing /api; refuse what isn't a plain server address.
 function Normalize-Url([string]$u) {
@@ -128,28 +92,26 @@ function Normalize-Url([string]$u) {
   if ($u.EndsWith('/api')) { $u = $u.Substring(0, $u.Length - 4) }
   $u = $u.TrimEnd('/')
   $m = [regex]::Match($u, '^(https?)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$')
-  if (-not $m.Success) { Fail "error: '$orig' doesn't look like a server address (e.g. https://fixes.example.com)." }
+  if (-not $m.Success) { Stop-Script "error: '$orig' doesn't look like a server address (e.g. https://fixes.example.com)." }
   if ($m.Groups[1].Value -eq 'http') {
     $h = $m.Groups[2].Value.ToLowerInvariant()
     if (@('localhost', '127.0.0.1', '[::1]') -notcontains $h) {
       if ($env:THATFIXEDIT_ALLOW_HTTP -ne '1') {
-        Err "error: $u is plain http://, so the key would cross the network unencrypted."
-        Fail '       Use https:// (recommended), or set THATFIXEDIT_ALLOW_HTTP=1 if you accept that risk.'
+        Write-Err "error: $u is plain http://, so the key would cross the network unencrypted."
+        Stop-Script '       Use https:// (recommended), or set THATFIXEDIT_ALLOW_HTTP=1 if you accept that risk.'
       }
-      Err "warning: $u is plain http://; the key is sent unencrypted (THATFIXEDIT_ALLOW_HTTP=1)."
+      Write-Err "warning: $u is plain http://; the key is sent unencrypted (THATFIXEDIT_ALLOW_HTTP=1)."
     }
   }
   return $u
 }
 
-# Host-Id URL: the host (and port) as a file-name-safe string, e.g. fixes.example.com or localhost_8080.
-function Host-Id([string]$u) {
+# Get-HostId URL: the host (and port) as a file-name-safe string, e.g. fixes.example.com or localhost_8080.
+function Get-HostId([string]$u) {
   $h = $u.Substring($u.IndexOf('://') + 3)
   $s = $h.IndexOf('/'); if ($s -ge 0) { $h = $h.Substring(0, $s) }
   return ($h.ToLowerInvariant() -replace '[^a-z0-9.-]', '_')
 }
-
-$script:Base = ''; $script:SiteFrom = 'not set'; $script:Api = ''; $script:TokenFile = ''; $script:Key = ''
 
 # Set-Site URL FROM: use URL as the server and pick its key file.
 function Set-Site([string]$u, [string]$from) {
@@ -157,7 +119,7 @@ function Set-Site([string]$u, [string]$from) {
   if ($env:THATFIXEDIT_TOKEN_FILE) {
     $script:TokenFile = $env:THATFIXEDIT_TOKEN_FILE
   } else {
-    $script:TokenFile = Join-Path $ConfDir ('token-' + (Host-Id $u))
+    $script:TokenFile = Join-Path $ConfDir ('token-' + (Get-HostId $u))
     # Keys saved before per-server files existed were always for thatfixedit.info.
     $legacy = Join-Path $ConfDir 'token'
     if ($u -eq $LegacyUrl -and -not (Test-Path -LiteralPath $script:TokenFile) -and (Test-Path -LiteralPath $legacy)) {
@@ -166,438 +128,733 @@ function Set-Site([string]$u, [string]$from) {
   }
 }
 
-# Need-Site: stop unless a server has been named (by --url, THATFIXEDIT_URL or a saved setting).
-function Need-Site {
+# Assert-Site: stop unless a server has been named (by --url, THATFIXEDIT_URL or a saved setting).
+function Assert-Site {
   if ($script:Base) { return }
-  Err 'error: no ThatFixedIt server is set, so nothing was contacted.'
-  Err '       Connect to your server first:  submit.ps1 --connect --url https://<your server>'
-  Err '       (or pass --url <server> on this command, or set THATFIXEDIT_URL).'
+  Write-Err 'error: no ThatFixedIt server is set, so nothing was contacted.'
+  Write-Err '       Connect to your server first:  submit.cmd --connect --url https://<your server>'
+  Write-Err '       (or pass --url <server> on this command, or set THATFIXEDIT_URL).'
   $legacy = Join-Path $ConfDir 'token'
   if (Test-Path -LiteralPath $legacy) {
-    Err "       $legacy is a key from an earlier version, issued by $LegacyUrl."
-    Err "       To keep using that server, run:  submit.ps1 --site $LegacyUrl"
+    Write-Err "       $legacy is a key from an earlier version, issued by $LegacyUrl."
+    Write-Err "       To keep using that server, run:  submit.cmd --site $LegacyUrl"
   }
   exit 2
 }
 
+$Base = ''; $SiteFrom = 'not set'; $Api = ''; $TokenFile = ''
 if ($UrlArg) {
   Set-Site (Normalize-Url $UrlArg) '--url'
 } elseif ($env:THATFIXEDIT_URL) {
   Set-Site (Normalize-Url $env:THATFIXEDIT_URL) 'THATFIXEDIT_URL'
-} elseif ((Test-Path -LiteralPath $UrlFile) -and ((Read-Text $UrlFile) -replace '\s', '')) {
-  Set-Site (Normalize-Url ((Read-Text $UrlFile) -replace '\s', '')) "saved in $UrlFile"
+} elseif ((Test-Path -LiteralPath $UrlFile -PathType Leaf) -and (([IO.File]::ReadAllText($UrlFile)) -replace '\s', '')) {
+  Set-Site (Normalize-Url (([IO.File]::ReadAllText($UrlFile)) -replace '\s', '')) "saved in $UrlFile"
 }
 $PendingFile = if ($env:THATFIXEDIT_TOKEN_FILE) { "$($env:THATFIXEDIT_TOKEN_FILE).connect-pending.json" } else { Join-Path $ConfDir 'connect-pending.json' }
 
-function Read-KeyFile {
-  if ($env:THATFIXEDIT_API_KEY) { return $env:THATFIXEDIT_API_KEY.Trim() }
-  if ($script:TokenFile -and (Test-Path -LiteralPath $script:TokenFile -PathType Leaf)) { return ((Read-Text $script:TokenFile) -replace '\s', '') }
-  return ''
+# Save-Site URL: make URL this machine's default server.
+function Save-Site([string]$u) {
+  if (-not (Test-Path -LiteralPath $ConfDir)) { [void](New-Item -ItemType Directory -Force -Path $ConfDir) }
+  [IO.File]::WriteAllText($UrlFile, "$u`n", $Utf8)
 }
-function Load-Key {
-  $script:Key = Read-KeyFile
+
+# ---------------------------------------------------------------- files
+
+# ~ and relative paths, resolved against PowerShell's current folder (not the process's).
+function Resolve-UserPath([string]$p) {
+  if ($p -eq '~') { $p = $HOME }
+  elseif ($p.StartsWith('~/') -or $p.StartsWith('~\')) { $p = Join-Path $HOME $p.Substring(2) }
+  return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p)
+}
+
+function Remove-Bom([byte[]]$b) {
+  if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) {
+    $out = New-Object byte[] ($b.Length - 3)
+    [Array]::Copy($b, 3, $out, 0, $out.Length)
+    return ,$out
+  }
+  return ,$b
+}
+
+# Text of a file as it is on disk: UTF-8 (with or without BOM) or UTF-16 with BOM; anything else is read as ANSI.
+function Read-TextFile([string]$path) {
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Stop-Script "error: cannot read $path" }
+  $b = [IO.File]::ReadAllBytes($path)
+  if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { return [Text.Encoding]::Unicode.GetString($b, 2, $b.Length - 2) }
+  if ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { return [Text.Encoding]::BigEndianUnicode.GetString($b, 2, $b.Length - 2) }
+  $b = Remove-Bom $b
+  try { return (New-Object Text.UTF8Encoding($false, $true)).GetString($b) }
+  catch {
+    Write-Err "warning: $path is not UTF-8; reading it in the Windows ANSI code page."
+    return [Text.Encoding]::Default.GetString($b)
+  }
+}
+
+# Create the file readable by the current user only, then write to it (the umask 077 / chmod 600 of submit.sh).
+function Write-PrivateFile([string]$path, [string]$text) {
+  $dir = Split-Path -Parent $path
+  if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Force -Path $dir) }
+  if (-not (Test-Path -LiteralPath $path)) { [IO.File]::WriteAllBytes($path, (New-Object byte[] 0)) }
+  try {
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = New-Object Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, 'FullControl', 'Allow')))
+    [IO.File]::SetAccessControl($path, $acl)
+  } catch {
+    Write-Err "warning: could not restrict access to ${path}: $($_.Exception.Message)"
+  }
+  [IO.File]::WriteAllText($path, $text, $Utf8)
+}
+
+# ---------------------------------------------------------------- JSON
+
+Add-Type -AssemblyName System.Web.Extensions
+$Json = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+$Json.MaxJsonLength = [int]::MaxValue
+$Json.RecursionLimit = 200
+
+# Objects come back as dictionaries and lists as arrays. Returns $null (and sets $script:JsonOk) on bad JSON.
+$script:JsonOk = $true
+function ConvertFrom-JsonText([string]$text) {
+  $script:JsonOk = $true
+  if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+  try { return ,$Json.DeserializeObject($text) } catch { $script:JsonOk = $false; return $null }
+}
+
+function Add-JsonString([Text.StringBuilder]$sb, [string]$s) {
+  $e = $s.Replace('\', '\\').Replace('"', '\"').Replace("`n", '\n').Replace("`r", '\r').Replace("`t", '\t')
+  $e = [regex]::Replace($e, '[\x00-\x1f]', [Text.RegularExpressions.MatchEvaluator] { param($m) '\u' + ([int][char]$m.Value).ToString('x4') })
+  [void]$sb.Append('"').Append($e).Append('"')
+}
+
+function Add-JsonValue([Text.StringBuilder]$sb, $v, [string]$indent) {
+  if ($null -eq $v) { [void]$sb.Append('null'); return }
+  if ($v -is [string] -or $v -is [char]) { Add-JsonString $sb ([string]$v); return }
+  if ($v -is [bool]) { [void]$sb.Append($(if ($v) { 'true' } else { 'false' })); return }
+  $inner = $indent + '  '
+  if ($v -is [Collections.IDictionary]) {
+    if ($v.Count -eq 0) { [void]$sb.Append('{}'); return }
+    [void]$sb.Append("{`n")
+    $first = $true
+    foreach ($k in @($v.Keys)) {
+      if (-not $first) { [void]$sb.Append(",`n") }
+      $first = $false
+      [void]$sb.Append($inner)
+      Add-JsonString $sb ([string]$k)
+      [void]$sb.Append(': ')
+      Add-JsonValue $sb ($v[$k]) $inner
+    }
+    [void]$sb.Append("`n").Append($indent).Append('}')
+    return
+  }
+  if ($v -is [Collections.IEnumerable]) {
+    $first = $true
+    foreach ($item in $v) {
+      if ($first) { [void]$sb.Append("[`n") } else { [void]$sb.Append(",`n") }
+      $first = $false
+      [void]$sb.Append($inner)
+      Add-JsonValue $sb $item $inner
+    }
+    if ($first) { [void]$sb.Append('[]') } else { [void]$sb.Append("`n").Append($indent).Append(']') }
+    return
+  }
+  if ($v -is [double] -or $v -is [single]) { [void]$sb.Append($v.ToString('R', $Invariant)); return }
+  if ($v -is [IFormattable]) { [void]$sb.Append($v.ToString($null, $Invariant)); return }
+  Add-JsonString $sb ([string]$v)
+}
+
+function ConvertTo-JsonText($v) {
+  $sb = New-Object Text.StringBuilder
+  Add-JsonValue $sb $v ''
+  return $sb.ToString()
+}
+
+# A field of a JSON object, or $null when it is missing or the value is not an object.
+function Get-Field($obj, [string]$name) {
+  if ($obj -is [Collections.IDictionary]) { return ,$obj[$name] }
+  return $null
+}
+# A JSON list as an array ($null and non-lists give an empty one).
+function Get-List($v) {
+  if ($null -eq $v -or $v -is [string] -or $v -is [Collections.IDictionary] -or $v -isnot [Collections.IEnumerable]) { return ,@() }
+  return ,@($v)
+}
+# How jq prints a value inside a string.
+function Format-Value($v) {
+  if ($null -eq $v) { return 'null' }
+  if ($v -is [string]) { return $v }
+  if ($v -is [bool]) { if ($v) { return 'true' } else { return 'false' } }
+  if ($v -is [Collections.IDictionary] -or $v -is [Collections.IEnumerable]) { return ($Json.Serialize($v)) }
+  if ($v -is [IFormattable]) { return $v.ToString($null, $Invariant) }
+  return "$v"
+}
+function Get-Or($v, $default) { if ($null -eq $v -or ($v -is [bool] -and -not $v)) { return $default } return $v }
+function Get-Text($v) { if ($v -is [string]) { return $v } return '' }
+function Get-Head([string]$s, [int]$n) { if ($s.Length -gt $n) { return $s.Substring(0, $n) } return $s }
+function Get-CodepointCount([string]$s) {
+  if (-not $s) { return 0 }
+  return $s.Length - [regex]::Matches($s, '[\uD800-\uDBFF][\uDC00-\uDFFF]').Count
+}
+function Get-LineCount([string]$s) {
+  if (-not $s) { return 0 }
+  $n = [regex]::Matches($s, "`n").Count
+  if ($s.EndsWith("`n")) { return $n }
+  return $n + 1
+}
+function Get-Utf8Size([string]$s) { if (-not $s) { return 0 } return $Utf8.GetByteCount($s) }
+
+# ---------------------------------------------------------------- HTTP
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.Net.Http
+$handler = New-Object System.Net.Http.HttpClientHandler
+$handler.AllowAutoRedirect = $false
+try { $handler.DefaultProxyCredentials = [Net.CredentialCache]::DefaultCredentials } catch {}
+$client = New-Object System.Net.Http.HttpClient($handler)
+$client.Timeout = [TimeSpan]::FromMinutes(5)
+
+$script:Key = ''
+function Read-Key {
+  $k = if ($env:THATFIXEDIT_API_KEY) { $env:THATFIXEDIT_API_KEY } else { '' }
+  if (-not $k -and (Test-Path -LiteralPath $TokenFile -PathType Leaf)) {
+    $k = ([IO.File]::ReadAllText($TokenFile)) -replace '\s', ''
+  }
+  return $k
+}
+function Import-Key {
+  $script:Key = Read-Key
   if (-not $script:Key) {
-    Err "error: no API key for $($script:Base) ($($script:SiteFrom))."
-    Err "       Run: submit.ps1 --connect --url <your server>   (or create a key at $($script:Base)/account"
-    Err "       and put it in $($script:TokenFile), or set THATFIXEDIT_API_KEY)."
+    Write-Err "error: no API key for $Base ($SiteFrom)."
+    Write-Err "       Run: submit.cmd --connect --url <your server>   (or create a key at $Base/account"
+    Write-Err "       and save it with: submit.cmd --save-key, or set `$env:THATFIXEDIT_API_KEY)."
     exit 2
   }
 }
 
-# ---- HTTP ----
-Add-Type -AssemblyName System.Net.Http
-try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
-$script:Client = $null
-function Get-Client {
-  if (-not $script:Client) {
-    $h = New-Object System.Net.Http.HttpClientHandler
-    $h.AllowAutoRedirect = $false   # like curl without -L: never carry the key to another address
-    $script:Client = New-Object System.Net.Http.HttpClient($h)
-    $script:Client.Timeout = [TimeSpan]::FromSeconds(300)
-  }
-  return $script:Client
-}
-
-# Send METHOD PATH [BODY string|byte[]] [-Auth] [-Headers @{}]  ->  @{Code; Text; Replayed}  (Code 0: unreachable)
-function Send([string]$method, [string]$path, $body = $null, [switch]$Auth, [hashtable]$Headers = @{}) {
-  $req = New-Object System.Net.Http.HttpRequestMessage((New-Object System.Net.Http.HttpMethod($method)), "$($script:Api)$path")
+# Send a request. $Auth adds the key. Returns Code (HTTP status), Text and Bytes (the body) and Replayed.
+function Invoke-Api([string]$Method, [string]$Path, [switch]$Auth, [byte[]]$Body, [string]$IdempotencyKey) {
+  $req = New-Object System.Net.Http.HttpRequestMessage((New-Object System.Net.Http.HttpMethod($Method)), "$Api$Path")
   [void]$req.Headers.TryAddWithoutValidation('User-Agent', $UserAgent)
   [void]$req.Headers.TryAddWithoutValidation('Accept', 'application/json')
   if ($Auth) { [void]$req.Headers.TryAddWithoutValidation('Authorization', "Bearer $($script:Key)") }
-  foreach ($k in $Headers.Keys) { [void]$req.Headers.TryAddWithoutValidation($k, [string]$Headers[$k]) }
-  if ($body -is [byte[]]) {
-    $req.Content = New-Object System.Net.Http.ByteArrayContent(, $body)
-    $req.Content.Headers.ContentType = New-Object System.Net.Http.Headers.MediaTypeHeaderValue('application/json')
-  } elseif ($null -ne $body) {
-    $req.Content = New-Object System.Net.Http.StringContent([string]$body, $Utf8, 'application/json')
+  if ($IdempotencyKey) { [void]$req.Headers.TryAddWithoutValidation('Idempotency-Key', $IdempotencyKey) }
+  if ($null -ne $Body) {
+    $req.Content = [System.Net.Http.ByteArrayContent]::new($Body)
+    [void]$req.Content.Headers.TryAddWithoutValidation('Content-Type', 'application/json')
   }
   try {
-    $resp = (Get-Client).SendAsync($req).GetAwaiter().GetResult()
+    $resp = $client.SendAsync($req).GetAwaiter().GetResult()
+    $bytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
   } catch {
-    $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
-    Err "error: $($e.Message)"
-    return [pscustomobject]@{ Code = 0; Text = ''; Replayed = $false }
+    $ex = $_.Exception
+    while ($ex.InnerException) { $ex = $ex.InnerException }
+    Stop-Script "error: could not reach ${Base}: $($ex.Message)" 1
   }
-  $text = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-  $vals = $null; $replayed = $false
-  if ($resp.Headers.TryGetValues('Idempotent-Replayed', [ref]$vals)) { $replayed = (($vals -join '') -match '^\s*true') }
-  return [pscustomobject]@{ Code = [int]$resp.StatusCode; Text = $text; Replayed = $replayed }
+  $replayed = $false
+  $values = $null
+  if ($resp.Headers.TryGetValues('Idempotent-Replayed', [ref]$values)) {
+    foreach ($v in $values) { if ("$v".Trim() -ieq 'true') { $replayed = $true } }
+  }
+  return [pscustomobject]@{ Code = [int]$resp.StatusCode; Bytes = $bytes; Text = $Utf8.GetString($bytes); Replayed = $replayed }
 }
-function Ok($r) { return ($r.Code -ge 200 -and $r.Code -lt 300) }
 
-# Public-Get PATH: read a public endpoint without the key; on a members-only server (401) retry with the key if there is one.
-function Public-Get([string]$path) {
-  $r = Send GET $path
+function Test-Ok($r) { return ($r.Code -ge 200 -and $r.Code -lt 300) }
+function ConvertTo-Body($obj) { return ,$Utf8.GetBytes((ConvertTo-JsonText $obj)) }
+
+# A public endpoint without the key; on a members-only site (401) retry with the key if there is one.
+function Invoke-PublicGet([string]$Path) {
+  $r = Invoke-Api GET $Path
   if ($r.Code -eq 401) {
-    $script:Key = Read-KeyFile
-    if ($script:Key) { $r = Send GET $path -Auth }
+    $script:Key = Read-Key
+    if ($script:Key) { $r = Invoke-Api GET $Path -Auth }
   }
   return $r
 }
 
 function Show-Error($r) {
-  $j = From-Json $r.Text
-  $c = P $j 'code'
-  Err "error: HTTP $($r.Code)"
-  if ($null -ne $j) {
-    if (P $j 'error') { Err (P $j 'error') }
-    foreach ($e in @(Or (P $j 'errors') @())) { if ($e -is [string]) { Err "  - $e" } else { Err "  - $(To-Json $e)" } }
-    $w = @(Or (P $j 'warnings') @())
-    if ($w.Count -gt 0) { Err 'warnings:'; foreach ($x in $w) { Err "  - $x" } }
+  $code = $r.Code
+  $o = ConvertFrom-JsonText $r.Text
+  $c = Get-Text (Get-Field $o 'code')
+  Write-Err "error: HTTP $code"
+  if ($o -is [Collections.IDictionary]) {
+    $e = Get-Field $o 'error'
+    if ($null -ne $e -and $e -isnot [bool]) { Write-Err (Format-Value $e) }
+    foreach ($x in (Get-List (Get-Field $o 'errors'))) { Write-Err "  - $(Format-Value $x)" }
+    $w = Get-List (Get-Field $o 'warnings')
+    if ($w.Count -gt 0) { Write-Err 'warnings:'; foreach ($x in $w) { Write-Err "  - $(Format-Value $x)" } }
   } elseif ($r.Text) {
-    Err ($r.Text.Substring(0, [Math]::Min(500, $r.Text.Length)))
+    Write-Err (Get-Head $r.Text 500)
   }
-  switch ($r.Code) {
-    0   { Err "hint: could not reach $($script:Base). Check the address (submit.ps1 --site) and that the server is running." }
-    401 { Err 'hint: the key is missing, invalid or was revoked. Run --connect, or create a new key on the Account page.' }
-    403 { if ($c -eq 'https_required') { Err 'hint: the request went over plain HTTP. Revoke that key on the Account page and create a new one.' }
-          else { Err 'hint: if the body mentions error 1010, Cloudflare blocked the client signature, not the site.' } }
-    404 { Err "hint: no such fix (or it isn't yours / isn't published)." }
-    409 { switch ($c) {
-            'request_in_progress' { Err 'hint: the first attempt is still being processed; wait a moment and run the same command again.' }
-            'too_many_keys' { Err 'hint: the account already has 20 keys; revoke one on the Account page, then --connect again.' }
-            default { Err 'hint: the fix was changed (probably on the site) since it was read; re-read it and redo the change.' } } }
-    413 { Err 'hint: the request is over 3 MB; trim long output or files.' }
-    422 { if ($c -eq 'blocked_content') { Err 'hint: the hate-speech filter refused it. Remove or redact the listed words; do not retry unchanged.' }
-          elseif ($c -eq 'idempotency_key_reused') { Err 'hint: the idempotency key was reused with a different body; this should not happen, report it.' } }
-    429 { if ($c -eq 'rate_limited') { Err 'hint: public API rate limit (60/minute); wait a minute.' }
-          else { Err 'hint: too many failed key attempts from this IP; wait 15 minutes.' } }
-  }
-  if ($r.Code -ge 500) {
-    Err 'hint: re-running the same UNCHANGED draft is safe (same idempotency key, no duplicate).'
-    Err "      If you change the draft first, run --list to check it wasn't saved."
+  switch -Regex ("$code") {
+    '^401$' { Write-Err 'hint: the key is missing, invalid or was revoked. Run --connect, or create a new key on the Account page.' }
+    '^403$' {
+      if ($c -eq 'https_required') { Write-Err 'hint: the request went over plain HTTP. Revoke that key on the Account page and create a new one.' }
+      else { Write-Err 'hint: if the body mentions error 1010, Cloudflare blocked the client signature, not the site.' }
+    }
+    '^404$' { Write-Err "hint: no such fix (or it isn't yours / isn't published)." }
+    '^409$' {
+      if ($c -eq 'request_in_progress') { Write-Err 'hint: the first attempt is still being processed; wait a moment and run the same command again.' }
+      elseif ($c -eq 'too_many_keys') { Write-Err 'hint: the account already has 20 keys; revoke one on the Account page, then --connect again.' }
+      else { Write-Err 'hint: the fix was changed (probably on the site) since it was read; re-read it and redo the change.' }
+    }
+    '^413$' { Write-Err 'hint: the request is over 3 MB; trim long output or files.' }
+    '^422$' {
+      if ($c -eq 'blocked_content') { Write-Err 'hint: the hate-speech filter refused it. Remove or redact the listed words; do not retry unchanged.' }
+      elseif ($c -eq 'idempotency_key_reused') { Write-Err 'hint: the idempotency key was reused with a different body; this should not happen, report it.' }
+    }
+    '^429$' {
+      if ($c -eq 'rate_limited') { Write-Err 'hint: public API rate limit (60/minute); wait a minute.' }
+      else { Write-Err 'hint: too many failed key attempts from this IP; wait 15 minutes.' }
+    }
+    '^5' {
+      Write-Err 'hint: re-running the same UNCHANGED draft is safe (same idempotency key, no duplicate).'
+      Write-Err "      If you change the draft first, run --list to check it wasn't saved."
+    }
   }
 }
-function Check-Response($r) { if (-not (Ok $r)) { Show-Error $r; exit 1 }; return (From-Json $r.Text) }
+
+# Stop with the error unless the request succeeded; otherwise return the parsed body.
+function Get-Result($r) {
+  if (-not (Test-Ok $r)) { Show-Error $r; exit 1 }
+  return ,(ConvertFrom-JsonText $r.Text)
+}
 
 # Print the result of a POST or PATCH.
-function Show-Result($j) {
-  if (P $j 'action') { Say "action:  $(P $j 'action')" }
-  Say "status:  $(P $j 'status')"
-  if (P $j 'kind') { Say "kind:    $(P $j 'kind')" }
-  Say "url:     $(P $j 'url')"
-  Say "edit:    $(P $j 'edit_url')"
-  if (P $j 'draft_reason') { Say "why draft: $(P $j 'draft_reason')" }
-  if (P $j 'held_for_review') { Say 'HELD FOR REVIEW: an admin must approve it; the answer arrives in --messages.' }
-  $w = @(Or (P $j 'warnings') @())
-  if ($w.Count -gt 0) {
-    Say 'warnings:'
-    foreach ($x in $w) { if ($x -is [string]) { Say "  - $x" } else { Say "  - $(To-Json $x)" } }
-  }
+function Show-Result($o) {
+  if (Get-Field $o 'action') { "action:  $(Format-Value (Get-Field $o 'action'))" }
+  "status:  $(Format-Value (Get-Field $o 'status'))"
+  if (Get-Field $o 'kind') { "kind:    $(Format-Value (Get-Field $o 'kind'))" }
+  "url:     $(Format-Value (Get-Field $o 'url'))"
+  "edit:    $(Format-Value (Get-Field $o 'edit_url'))"
+  if (Get-Field $o 'draft_reason') { "why draft: $(Format-Value (Get-Field $o 'draft_reason'))" }
+  if (Get-Field $o 'held_for_review') { 'HELD FOR REVIEW: an admin must approve it; the answer arrives in --messages.' }
+  $w = Get-List (Get-Field $o 'warnings')
+  if ($w.Count -gt 0) { 'warnings:'; foreach ($x in $w) { "  - $(Format-Value $x)" } }
 }
 
-# Check-Draft FILE new|patch: catch the obvious 422s before sending anything.
-function Check-Draft([string]$draft, [string]$mode) {
-  if (-not (Test-Path -LiteralPath $draft -PathType Leaf)) { Fail "error: cannot read $draft" }
-  $d = From-Json (Read-Text $draft)
-  if ($null -eq $d -or $d -isnot [psobject]) { Fail "error: $draft is not valid JSON" }
-  $kind = P $d 'kind'
-  if (-not $kind) { $kind = if (P $d 'script') { 'script' } elseif (P $d 'article') { 'article' } else { 'chat' } }
-  $msgs = @(Or (P $d 'messages') @())
-  $roles = @($msgs | ForEach-Object { P $_ 'role' })
-  $p = New-Object System.Collections.Generic.List[string]
-  if (@('chat', 'script', 'article') -notcontains $kind) { $p.Add('kind must be chat, script or article') }
+# ---------------------------------------------------------------- drafts
+
+# The problems that would get a 422, found before anything is sent.
+# "new" also checks that the fields the entry's kind needs are there; "patch" only checks what is present.
+function Get-DraftProblems($d, [string]$mode) {
+  $p = New-Object Collections.Generic.List[string]
+  $scr = Get-Field $d 'script'
+  $kind = Get-Field $d 'kind'
+  if ($null -eq $kind) { $kind = if ($scr) { 'script' } elseif (Get-Field $d 'article') { 'article' } else { 'chat' } }
+  if (@('chat', 'script', 'article') -cnotcontains $kind) { $p.Add('kind must be chat, script or article') }
+  $title = Get-Text (Get-Field $d 'title')
+  $summary = Get-Text (Get-Field $d 'summary')
+  $article = Get-Text (Get-Field $d 'article')
+  $code = Get-Text (Get-Field $scr 'code')
+  $messages = Get-List (Get-Field $d 'messages')
+  $roles = @($messages | ForEach-Object { Get-Text (Get-Field $_ 'role') })
   if ($mode -eq 'new') {
-    if (-not (P $d 'title')) { $p.Add('title is missing') }
-    if (-not (P $d 'summary')) { $p.Add('summary is missing') }
+    if ($title.Length -eq 0) { $p.Add('title is missing') }
+    if ($summary.Length -eq 0) { $p.Add('summary is missing') }
     if ($kind -eq 'chat') {
-      if ($roles -notcontains 'user') { $p.Add('messages needs a user message') }
-      if ($roles -notcontains 'assistant') { $p.Add('messages needs an assistant message') }
-      if ($roles.Count -eq 0 -or $roles[0] -ne 'user') { $p.Add('the first message should be from the user') }
+      if ($roles -cnotcontains 'user') { $p.Add('messages needs a user message') }
+      if ($roles -cnotcontains 'assistant') { $p.Add('messages needs an assistant message') }
+      if ($roles.Count -eq 0 -or $roles[0] -cne 'user') { $p.Add('the first message should be from the user') }
     } elseif ($kind -eq 'script') {
-      if (-not (P (P $d 'script') 'code')) { $p.Add('script.code is missing') }
+      if ($code.Length -eq 0) { $p.Add('script.code is missing') }
     } elseif ($kind -eq 'article') {
-      if (-not (P $d 'article')) { $p.Add('article is missing') }
+      if ($article.Length -eq 0) { $p.Add('article is missing') }
     }
   }
-  if (([string](P $d 'title')).Length -gt 200) { $p.Add('title is over 200 characters') }
-  if ($Utf8.GetByteCount([string](P $d 'summary')) -gt 60000) { $p.Add('summary is over 60,000 bytes') }
-  $total = 0; foreach ($m in $msgs) { $total += $Utf8.GetByteCount([string](P $m 'content')) }
+  if ((Get-CodepointCount $title) -gt 200) { $p.Add('title is over 200 characters') }
+  if ((Get-Utf8Size $summary) -gt 60000) { $p.Add('summary is over 60,000 bytes') }
+  $total = 0
+  foreach ($m in $messages) { $total += Get-Utf8Size (Get-Text (Get-Field $m 'content')) }
   if ($total -gt 2000000) { $p.Add('messages add up to over 2,000,000 bytes') }
-  if ($Utf8.GetByteCount([string](P (P $d 'script') 'code')) -gt 1000000) { $p.Add('script.code is over 1,000,000 bytes') }
-  if ($Utf8.GetByteCount([string](P $d 'article')) -gt 1000000) { $p.Add('article is over 1,000,000 bytes') }
-  if (([string](P $d 'ai_used')).Length -gt 60) { $p.Add('ai_used is over 60 characters') }
-  $tags = P $d 'tags'
-  if ($tags -is [array]) {
-    if ($tags.Count -gt 10) { $p.Add('more than 10 tags') }
-    foreach ($t in $tags) { if (([string]$t).Length -gt 50) { $p.Add("tag over 50 characters: $t") } }
-  }
-  if ($p.Count -gt 0) {
-    Err 'error: draft is not ready:'
-    foreach ($x in $p) { Err "  - $x" }
+  if ((Get-Utf8Size $code) -gt 1000000) { $p.Add('script.code is over 1,000,000 bytes') }
+  if ((Get-Utf8Size $article) -gt 1000000) { $p.Add('article is over 1,000,000 bytes') }
+  if ((Get-CodepointCount (Get-Text (Get-Field $d 'ai_used'))) -gt 60) { $p.Add('ai_used is over 60 characters') }
+  $tags = Get-List (Get-Field $d 'tags')
+  if ($tags.Count -gt 10) { $p.Add('more than 10 tags') }
+  foreach ($t in $tags) { if ($t -is [string] -and (Get-CodepointCount $t) -gt 50) { $p.Add("tag over 50 characters: $t") } }
+  return ,$p
+}
+
+# Read and check a draft. Returns Bytes (what is sent: the file without a BOM) and Data (parsed).
+function Read-Draft([string]$path, [string]$mode) {
+  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Stop-Script "error: cannot read $path" }
+  $bytes = Remove-Bom ([IO.File]::ReadAllBytes($path))
+  $d = ConvertFrom-JsonText ($Utf8.GetString($bytes))
+  if (-not $script:JsonOk -or $d -isnot [Collections.IDictionary]) { Stop-Script "error: $path is not valid JSON" }
+  $problems = Get-DraftProblems $d $mode
+  if ($problems.Count -gt 0) {
+    Write-Err 'error: draft is not ready:'
+    foreach ($x in $problems) { Write-Err "  - $x" }
     exit 2
   }
-  if ((Get-Item -LiteralPath $draft).Length -gt 3000000) { Fail 'error: draft is over the 3 MB request limit; trim long output or files.' }
-  return $d
+  if ($bytes.Length -gt 3000000) { Stop-Script 'error: draft is over the 3 MB request limit; trim long output or files.' }
+  return [pscustomobject]@{ Bytes = $bytes; Data = $d }
 }
 
-function Need-Id([string]$v, [string]$what) { if ($v -notmatch '^[0-9]+$') { Fail "error: $what must be a number" } }
-function Response-Path([string]$draft, [string]$suffix) {
-  $b = if ($draft.EndsWith('.json')) { $draft.Substring(0, $draft.Length - 5) } else { $draft }
-  return "$b$suffix"
+function Assert-Id([string]$value, [string]$what) {
+  if ($value -notmatch '^[0-9]+$') { Stop-Script "error: $what must be a number" }
 }
+function Get-Count([int]$i, [int]$default) {
+  $v = Get-Arg $i
+  if (-not $v) { return $default }
+  if ($v -notmatch '^[0-9]+$') { Stop-Script 'error: the count must be a number' }
+  return [int]$v
+}
+function Get-ResponsePath([string]$draft, [string]$suffix) {
+  $stem = if ($draft.ToLowerInvariant().EndsWith('.json')) { $draft.Substring(0, $draft.Length - 5) } else { $draft }
+  return "$stem$suffix"
+}
+function Get-UnixTime { return [long][Math]::Floor(([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds) }
 
-$Known = @('--connect', '--connect-wait', '--site', '--search', '--show', '--check', '--list', '--messages',
-           '--mark-read', '--worked', '--unworked', '--comment', '--update')
-if ($Cmd -eq '' -or ($Cmd.StartsWith('-') -and $Known -cnotcontains $Cmd)) { Err $Usage; exit 2 }
-# Every command except these needs a server before anything is contacted.
-if (@('--connect', '--connect-wait', '--site') -cnotcontains $Cmd) { Need-Site }
+# ---------------------------------------------------------------- commands
 
-switch -CaseSensitive ($Cmd) {
-  '--connect' {
-    if (-not $script:Base) {
+$command = Get-Arg 0
+# Every command that contacts a server needs one to have been named first.
+if ($command -cmatch '^--(search|show|check|list|messages|mark-read|worked|unworked|comment|update|save-key)$' -or
+    ($command -and -not $command.StartsWith('-'))) { Assert-Site }
+
+switch -Regex -CaseSensitive ($command) {
+
+  '^--connect$' {
+    if (-not $Base) {
       if (-not [Console]::IsInputRedirected) {
-        $answer = Read-Host 'Address of your ThatFixedIt server (e.g. https://fixes.example.com)'
-        if (-not $answer) { Fail 'No server given; nothing was contacted.' }
+        $answer = (Read-Host 'Address of your ThatFixedIt server (e.g. https://fixes.example.com)').Trim()
+        if (-not $answer) { Stop-Script 'No server given; nothing was contacted.' }
         Set-Site (Normalize-Url $answer) 'typed in'
       } else {
-        Err 'error: say which ThatFixedIt server to connect to; nothing was contacted.'
-        Fail '       Run: submit.ps1 --connect --url https://<your server> [name]'
+        Write-Err 'error: say which ThatFixedIt server to connect to; nothing was contacted.'
+        Stop-Script '       Run: submit.cmd --connect --url https://<your server> [name]'
       }
     }
-    $name = A 1
-    if (-not $name) { $name = "Claude Code skill ($([Environment]::MachineName))" }
-    Say "server: $($script:Base) ($($script:SiteFrom))"
-    $r = Send POST '/connect' (To-Json @{ client_name = $name })
-    $j = From-Json $r.Text
-    if (-not (Ok $r) -or -not (P $j 'device_code')) {
-      if ($r.Code -eq 0) { Fail "error: could not reach $($script:Base). Check the address and that the server is running." 1 }
-      if (Ok $r) { Fail "error: $($script:Base) answered, but not like a ThatFixedIt server. Check the address." 1 }
-      Show-Error $r; exit 1
+    "server: $Base ($SiteFrom)"
+    $name = Get-Arg 1
+    if (-not $name) { $name = "Claude Code skill ($(if ($env:COMPUTERNAME) { $env:COMPUTERNAME.ToLowerInvariant() } else { 'this machine' }))" }
+    $r = Invoke-Api POST '/connect' -Body (ConvertTo-Body ([ordered]@{ client_name = $name }))
+    if (Test-Ok $r) {
+      $o = ConvertFrom-JsonText $r.Text
+      if (-not (Get-Text (Get-Field $o 'device_code'))) { Stop-Script "error: $Base answered, but not like a ThatFixedIt server. Check the address." 1 }
+    } else {
+      $o = Get-Result $r
     }
     $pending = [ordered]@{
-      device_code = P $j 'device_code'; interval = (Or (P $j 'interval') 5)
-      expires_at = (Now-Unix) + [int](P $j 'expires_in'); url = $script:Base; token_file = $script:TokenFile
+      device_code = Get-Field $o 'device_code'
+      interval    = Get-Field $o 'interval'
+      expires_at  = (Get-UnixTime) + [long](Get-Field $o 'expires_in')
+      url         = $Base
+      token_file  = $TokenFile
     }
-    Write-Secret $PendingFile (To-Json $pending)
-    Say (P $j 'message'); Say ''
-    Say "Approve here: $(P $j 'verification_url_complete')"
-    Say "Code:         $(P $j 'user_code')   (expires in $([Math]::Floor([int](P $j 'expires_in') / 60)) minutes)"
-    Say ''
-    Say 'Then run: submit.ps1 --connect-wait'
+    Write-PrivateFile $PendingFile (ConvertTo-JsonText $pending)
+    Format-Value (Get-Field $o 'message')
+    ''
+    "Approve here: $(Format-Value (Get-Field $o 'verification_url_complete'))"
+    "Code:         $(Format-Value (Get-Field $o 'user_code'))   (expires in $([Math]::Floor([double](Get-Field $o 'expires_in') / 60)) minutes)"
+    ''
+    'Then run: submit.ps1 --connect-wait'
+    break
   }
 
-  '--connect-wait' {
-    if (-not (Test-Path -LiteralPath $PendingFile)) { Fail 'error: nothing to wait for; run --connect first.' }
-    $pend = From-Json (Read-Text $PendingFile)
-    $url = P $pend 'url'
-    if (-not $url) { Remove-Item -LiteralPath $PendingFile -Force; Fail "error: the pending request doesn't say which server it was for. Run --connect again." }
+  '^--connect-wait$' {
+    if (-not (Test-Path -LiteralPath $PendingFile -PathType Leaf)) { Stop-Script 'error: nothing to wait for; run --connect first.' }
+    $pending = ConvertFrom-JsonText (Read-TextFile $PendingFile)
+    $device = Get-Text (Get-Field $pending 'device_code')
+    $interval = [int](Get-Or (Get-Field $pending 'interval') 5)
+    $expires = [long](Get-Field $pending 'expires_at')
     # Finish against the server --connect was started on, whatever is the default now.
-    Set-Site $url 'pending connect'
-    $tf = P $pend 'token_file'
-    if ($tf -and [IO.Path]::IsPathRooted($tf) -and (Test-Path -LiteralPath (Split-Path -Parent $tf))) { $script:TokenFile = $tf }
-    $interval = [int](Or (P $pend 'interval') 5)
-    $expires = [long](P $pend 'expires_at')
-    Say "waiting for approval on $($script:Base) ..."
-    while ((Now-Unix) -lt $expires) {
+    $pendingUrl = Get-Text (Get-Field $pending 'url')
+    if (-not $pendingUrl) { Remove-Item -LiteralPath $PendingFile -Force; Stop-Script "error: the pending request doesn't say which server it was for. Run --connect again." }
+    Set-Site $pendingUrl 'pending connect'
+    $tf = Get-Text (Get-Field $pending 'token_file')
+    if ($tf -and [IO.Path]::IsPathRooted($tf)) { $TokenFile = $tf }
+    "waiting for approval on $Base ..."
+    $request = ConvertTo-Body ([ordered]@{ device_code = $device })
+    while ((Get-UnixTime) -lt $expires) {
       Start-Sleep -Seconds $interval
-      $r = Send POST '/connect/token' (To-Json @{ device_code = (P $pend 'device_code') })
-      $j = From-Json $r.Text
-      if (Ok $r) {
-        $old = "$($script:TokenFile).old"
-        if (Test-Path -LiteralPath $script:TokenFile) { Copy-Item -LiteralPath $script:TokenFile -Destination $old -Force }
-        Write-Secret $script:TokenFile ((P $j 'api_key') + "`n")
-        Remove-Item -LiteralPath $PendingFile -Force
-        Write-Text $UrlFile "$($script:Base)`n"
-        Say "Connected to $($script:Base) as $(P $j 'display_name') ($(P $j 'username')). Key `"$(P $j 'key_name')`" saved to $($script:TokenFile)."
-        Say "API submissions are saved as: $(P $j 'default_status')"
-        Say "$($script:Base) is now this machine's default server (saved in $UrlFile)."
-        if (Test-Path -LiteralPath $old) { Say "The previous key was kept in $old; revoke it on the Account page if it's no longer used." }
-        if ($env:THATFIXEDIT_API_KEY) { Say 'note: THATFIXEDIT_API_KEY is set and takes precedence over the saved key; unset it to use the new one.' }
-        if ($env:THATFIXEDIT_URL -and (Normalize-Url $env:THATFIXEDIT_URL) -ne $script:Base) {
-          Say "note: THATFIXEDIT_URL is set to another server and takes precedence; unset it to use $($script:Base)."
+      $r = Invoke-Api POST '/connect/token' -Body $request
+      $o = ConvertFrom-JsonText $r.Text
+      if (Test-Ok $r) {
+        $newKey = Get-Text (Get-Field $o 'api_key')
+        if (-not $newKey) { Stop-Script 'error: the site approved the request but sent no key. Run --connect again.' 1 }
+        $kept = $false
+        if (Test-Path -LiteralPath $TokenFile -PathType Leaf) {
+          Write-PrivateFile "$TokenFile.old" ([IO.File]::ReadAllText($TokenFile))
+          $kept = $true
         }
+        Write-PrivateFile $TokenFile "$newKey`n"
+        Remove-Item -LiteralPath $PendingFile -Force
+        Save-Site $Base
+        "Connected to $Base as $(Format-Value (Get-Field $o 'display_name')) ($(Format-Value (Get-Field $o 'username'))). Key `"$(Format-Value (Get-Field $o 'key_name'))`" saved to $TokenFile."
+        "API submissions are saved as: $(Format-Value (Get-Field $o 'default_status'))"
+        "$Base is now this machine's default server (saved in $UrlFile)."
+        if ($env:THATFIXEDIT_URL -and (Normalize-Url $env:THATFIXEDIT_URL) -ne $Base) {
+          "note: THATFIXEDIT_URL is set to another server and takes precedence; unset it to use $Base."
+        }
+        if ($kept) { "The previous key was kept in $TokenFile.old; revoke it on the Account page if it's no longer used." }
+        if ($env:THATFIXEDIT_API_KEY) { 'note: THATFIXEDIT_API_KEY is set and takes precedence over the saved key; unset it to use the new one.' }
         exit 0
       }
-      switch (P $j 'code') {
+      switch (Get-Text (Get-Field $o 'code')) {
         'authorization_pending' { }
         'slow_down' { $interval += 5 }
-        'access_denied' { Remove-Item -LiteralPath $PendingFile -Force; Fail 'The request was denied on the site. Nothing was saved.' 1 }
-        'expired_token' { Remove-Item -LiteralPath $PendingFile -Force; Fail 'The code expired or was already used. Run --connect again.' 1 }
+        'access_denied' { Remove-Item -LiteralPath $PendingFile -Force; Stop-Script 'The request was denied on the site. Nothing was saved.' 1 }
+        'expired_token' { Remove-Item -LiteralPath $PendingFile -Force; Stop-Script 'The code expired or was already used. Run --connect again.' 1 }
         default { Show-Error $r; exit 1 }
       }
     }
     Remove-Item -LiteralPath $PendingFile -Force
-    Fail 'The code expired before it was approved. Run --connect again.' 1
+    Stop-Script 'The code expired before it was approved. Run --connect again.' 1
   }
 
-  '--site' {
-    $new = A 1
+  '^--save-key$' {
+    try { $secure = Read-Host -AsSecureString 'API key (input is hidden)' }
+    catch { Stop-Script 'error: --save-key needs a terminal to type into. Run it yourself in PowerShell or Command Prompt.' }
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { $typed = ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)) -replace '\s', '' }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+    if ($typed -notmatch '^[A-Za-z0-9_-]+$') { Stop-Script 'error: that does not look like an API key. Nothing was saved.' }
+    Write-PrivateFile $TokenFile "$typed`n"
+    Save-Site $Base
+    "Key for $Base saved to $TokenFile; $Base is now this machine's default server."
+    'Check it with: submit.cmd --check'
+    break
+  }
+
+  '^--site$' {
+    $new = Get-Arg 1
     if ($new) {
       $u = Normalize-Url $new
-      if (-not (Test-Path -LiteralPath $ConfDir)) { New-Item -ItemType Directory -Force -Path $ConfDir | Out-Null }
-      Write-Text $UrlFile "$u`n"
+      Save-Site $u
       Set-Site $u "saved in $UrlFile"
-      if ($env:THATFIXEDIT_URL) { Say 'note: THATFIXEDIT_URL is set and takes precedence over the saved server.' }
+      if ($env:THATFIXEDIT_URL) { 'note: THATFIXEDIT_URL is set and takes precedence over the saved server.' }
     }
-    if (-not $script:Base) {
-      Say 'server:   none set (nothing will be contacted until you choose one)'
-      Say '          Run: submit.ps1 --connect --url https://<your server>'
+    if (-not $Base) {
+      'server:   none set (nothing will be contacted until you choose one)'
+      '          Run: submit.cmd --connect --url https://<your server>'
       exit 0
     }
-    Say "server:   $($script:Base)"
-    Say "from:     $($script:SiteFrom)"
-    if ($env:THATFIXEDIT_API_KEY) { Say 'key:      from THATFIXEDIT_API_KEY' }
-    elseif ($script:TokenFile -and (Test-Path -LiteralPath $script:TokenFile) -and (Get-Item -LiteralPath $script:TokenFile).Length -gt 0) { Say "key:      $($script:TokenFile)" }
-    else { Say "key:      none yet. Run: submit.ps1 --connect --url $($script:Base)" }
+    "server:   $Base"
+    "from:     $SiteFrom"
+    if ($env:THATFIXEDIT_API_KEY) { 'key:      from THATFIXEDIT_API_KEY' }
+    elseif ($TokenFile -and (Test-Path -LiteralPath $TokenFile -PathType Leaf) -and (Get-Item -LiteralPath $TokenFile).Length -gt 0) { "key:      $TokenFile" }
+    else { "key:      none yet. Run: submit.cmd --connect --url $Base" }
+    break
   }
 
-  '--search' {
-    $q = A 1; if (-not $q) { Fail 'usage: submit.ps1 --search "<words>" [n]' }
-    $n = Or (A 2) 5
-    $j = Check-Response (Public-Get "/public/fixes?q=$([Uri]::EscapeDataString($q))&limit=$n")
-    Say "$(P $j 'total') match(es)"
-    foreach ($f in @(Or (P $j 'fixes') @())) {
-      $rep = if (P $f 'superseded_by') { ", REPLACED by #$(P $f 'superseded_by')" } else { '' }
-      $sum = ([string](P $f 'summary')) -replace '\s+', ' '
-      if ($sum.Length -gt 200) { $sum = $sum.Substring(0, 200) }
-      Say ''
-      Say "#$(P $f 'id')  $(P $f 'title')"
-      Say "    $(P $f 'kind'), $(Or (P $f 'ai_used') 'AI'), by $(P $f 'author'), worked for $(Or (P $f 'worked_count') 0)$rep"
-      Say "    $(P $f 'url')"
-      Say "    $sum"
+  '^--search$' {
+    $q = Get-Arg 1
+    if (-not $q) { Stop-Script 'usage: submit.ps1 --search "<words>" [n]' }
+    $n = Get-Count 2 5
+    $o = Get-Result (Invoke-PublicGet "/public/fixes?q=$([uri]::EscapeDataString($q))&limit=$n")
+    "$(Format-Value (Get-Field $o 'total')) match(es)"
+    foreach ($f in (Get-List (Get-Field $o 'fixes'))) {
+      $replaced = if (Get-Field $f 'superseded_by') { ", REPLACED by #$(Format-Value (Get-Field $f 'superseded_by'))" } else { '' }
+      ''
+      "#$(Format-Value (Get-Field $f 'id'))  $(Format-Value (Get-Field $f 'title'))"
+      "    $(Format-Value (Get-Field $f 'kind')), $(Format-Value (Get-Or (Get-Field $f 'ai_used') 'AI')), by $(Format-Value (Get-Field $f 'author')), worked for $(Format-Value (Get-Or (Get-Field $f 'worked_count') 0))$replaced"
+      "    $(Format-Value (Get-Field $f 'url'))"
+      "    $(Get-Head ((Get-Text (Get-Field $f 'summary')) -replace '\s+', ' ') 200)"
     }
+    break
   }
 
-  '--show' {
-    Need-Id (A 1) 'fix id'
-    $j = Check-Response (Public-Get "/public/fixes/$(A 1)")
-    $tags = (@(Or (P $j 'tags') @()) | ForEach-Object { P $_ 'name' }) -join ', '
-    Say "#$(P $j 'id')  $(P $j 'title')"
-    Say "$(P $j 'kind'), $(Or (P $j 'ai_used') 'AI'), by $(P $j 'author'), worked for $(Or (P $j 'worked_count') 0), tags: $tags"
-    Say (P $j 'url'); Say ''; Say 'Summary:'; Say (P $j 'summary')
-    if (P $j 'superseded_by') { Say ''; Say "Replaced by #$(P $j 'superseded_by')" }
-    $cm = @(Or (P $j 'comments') @())
-    if ($cm.Count -gt 0) { Say ''; Say 'Comments:'; foreach ($c in $cm) { Say "- $(P $c 'author'): $(P $c 'body')" } }
-  }
-
-  '--check' {
-    Load-Key
-    Say "server: $($script:Base) ($($script:SiteFrom))"
-    $r = Send GET '/me' -Auth
-    if (-not (Ok $r)) { Show-Error $r; exit 1 }
-    Say ((From-Json $r.Text) | ConvertTo-Json -Depth 20)
-  }
-
-  '--list' {
-    Load-Key
-    $n = Or (A 1) 10
-    $j = Check-Response (Send GET "/fixes?limit=$n" -Auth)
-    foreach ($f in @(Or (P $j 'fixes') @())) {
-      Say "$(P $f 'id')`t$(P $f 'status')`t$(Or (P $f 'kind') 'chat')`t$(Str16 (P $f 'updated_at'))`t$(P $f 'title')"
-      Say "`t$(P $f 'url')"
+  '^--show$' {
+    Assert-Id (Get-Arg 1) 'fix id'
+    $o = Get-Result (Invoke-PublicGet "/public/fixes/$(Get-Arg 1)")
+    $tagList = Get-List (Get-Field $o 'tags')
+    $tags = @($tagList | ForEach-Object { Format-Value (Get-Field $_ 'name') }) -join ', '
+    "#$(Format-Value (Get-Field $o 'id'))  $(Format-Value (Get-Field $o 'title'))"
+    "$(Format-Value (Get-Field $o 'kind')), $(Format-Value (Get-Or (Get-Field $o 'ai_used') 'AI')), by $(Format-Value (Get-Field $o 'author')), worked for $(Format-Value (Get-Or (Get-Field $o 'worked_count') 0)), tags: $tags"
+    Format-Value (Get-Field $o 'url')
+    ''
+    'Summary:'
+    Format-Value (Get-Field $o 'summary')
+    if (Get-Field $o 'superseded_by') { ''; "Replaced by #$(Format-Value (Get-Field $o 'superseded_by'))" }
+    $comments = Get-List (Get-Field $o 'comments')
+    if ($comments.Count -gt 0) {
+      ''
+      'Comments:'
+      foreach ($cm in $comments) { "- $(Format-Value (Get-Field $cm 'author')): $(Format-Value (Get-Field $cm 'body'))" }
     }
+    break
   }
 
-  '--messages' {
-    Load-Key
-    $n = Or (A 1) 10
-    $j = Check-Response (Send GET "/messages?limit=$n" -Auth)
-    Say "unread: $(P $j 'unread')"
-    foreach ($m in @(Or (P $j 'messages') @())) {
-      $unread = if (P $m 'read') { '' } else { ' (unread)' }
-      Say ''
-      Say "#$(P $m 'id') [$(Str16 (P $m 'created_at'))] $(([string](P $m 'kind')).ToUpperInvariant())${unread}: $(P $m 'subject')"
-      Say (P $m 'body')
-      if (P $m 'note') { Say "Admin note: $(P $m 'note')" }
-      if (P $m 'fix_url') { Say (P $m 'fix_url') }
+  '^--check$' {
+    Import-Key
+    "server: $Base ($SiteFrom)"
+    $r = Invoke-Api GET '/me' -Auth
+    $o = Get-Result $r
+    if ($script:JsonOk) { ConvertTo-JsonText $o } else { $r.Text }
+    break
+  }
+
+  '^--list$' {
+    Import-Key
+    $n = Get-Count 1 10
+    $o = Get-Result (Invoke-Api GET "/fixes?limit=$n" -Auth)
+    foreach ($f in (Get-List (Get-Field $o 'fixes'))) {
+      "$(Format-Value (Get-Field $f 'id'))`t$(Format-Value (Get-Field $f 'status'))`t$(Format-Value (Get-Or (Get-Field $f 'kind') 'chat'))`t$(Get-Head (Get-Text (Get-Field $f 'updated_at')) 16)`t$(Format-Value (Get-Field $f 'title'))"
+      "`t$(Format-Value (Get-Field $f 'url'))"
     }
+    break
   }
 
-  '--mark-read' {
-    Load-Key
-    Need-Id (A 1) 'message id'
-    $j = Check-Response (Send POST '/messages/read' "{`"up_to_id`": $(A 1)}" -Auth)
-    Say "marked read: $(P $j 'marked'), still unread: $(P $j 'unread')"
+  '^--messages$' {
+    Import-Key
+    $n = Get-Count 1 10
+    $o = Get-Result (Invoke-Api GET "/messages?limit=$n" -Auth)
+    "unread: $(Format-Value (Get-Field $o 'unread'))"
+    foreach ($m in (Get-List (Get-Field $o 'messages'))) {
+      $unread = if (Get-Field $m 'read') { '' } else { ' (unread)' }
+      ''
+      "#$(Format-Value (Get-Field $m 'id')) [$(Get-Head (Get-Text (Get-Field $m 'created_at')) 16)] $((Get-Text (Get-Field $m 'kind')).ToUpperInvariant())${unread}: $(Format-Value (Get-Field $m 'subject'))"
+      Format-Value (Get-Field $m 'body')
+      if (Get-Field $m 'note') { "Admin note: $(Format-Value (Get-Field $m 'note'))" }
+      if (Get-Field $m 'fix_url') { Format-Value (Get-Field $m 'fix_url') }
+    }
+    break
   }
 
-  '--worked' {
-    Load-Key
-    Need-Id (A 1) 'fix id'
-    $b = if (A 2) { To-Json @{ note = (A 2) } } else { '{}' }
-    $j = Check-Response (Send POST "/fixes/$(A 1)/worked" $b -Auth)
-    Say "Marked fix #$(P $j 'fix_id') as working for you. It has now worked for $(P $j 'worked_count')."
+  '^--mark-read$' {
+    Import-Key
+    Assert-Id (Get-Arg 1) 'message id'
+    $o = Get-Result (Invoke-Api POST '/messages/read' -Auth -Body ($Utf8.GetBytes("{`"up_to_id`": $(Get-Arg 1)}")))
+    "marked read: $(Format-Value (Get-Field $o 'marked')), still unread: $(Format-Value (Get-Field $o 'unread'))"
+    break
   }
 
-  '--unworked' {
-    Load-Key
-    Need-Id (A 1) 'fix id'
-    $j = Check-Response (Send DELETE "/fixes/$(A 1)/worked" -Auth)
-    Say "Removed your confirmation from fix #$(P $j 'fix_id'). Worked count: $(P $j 'worked_count')."
+  '^--worked$' {
+    Import-Key
+    Assert-Id (Get-Arg 1) 'fix id'
+    $note = Get-Arg 2
+    $payload = if ($note) { [ordered]@{ note = $note } } else { [ordered]@{} }
+    $o = Get-Result (Invoke-Api POST "/fixes/$(Get-Arg 1)/worked" -Auth -Body (ConvertTo-Body $payload))
+    "Marked fix #$(Format-Value (Get-Field $o 'fix_id')) as working for you. It has now worked for $(Format-Value (Get-Field $o 'worked_count'))."
+    break
   }
 
-  '--comment' {
-    Load-Key
-    Need-Id (A 1) 'fix id'
-    $file = A 2; if (-not $file) { Fail 'usage: submit.ps1 --comment <id> <file.md> [--ack-sensitive]' }
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Fail "error: cannot read $file" }
-    $text = Read-Text $file
-    if ($text.Length -gt 5000) { Fail 'error: comments are limited to 5,000 characters.' }
-    $b = [ordered]@{ body = $text }
-    if ((A 3) -eq '--ack-sensitive') { $b.ack_sensitive = $true }
-    $j = Check-Response (Send POST "/fixes/$(A 1)/comments" (To-Json $b) -Auth)
-    Say "Comment posted: $(Or (P $j 'url') '(no url returned)')"
+  '^--unworked$' {
+    Import-Key
+    Assert-Id (Get-Arg 1) 'fix id'
+    $o = Get-Result (Invoke-Api DELETE "/fixes/$(Get-Arg 1)/worked" -Auth)
+    "Removed your confirmation from fix #$(Format-Value (Get-Field $o 'fix_id')). Worked count: $(Format-Value (Get-Field $o 'worked_count'))."
+    break
   }
 
-  '--update' {
-    Load-Key
-    Need-Id (A 1) 'fix id'
-    $id = A 1
-    $draft = A 2; if (-not $draft) { Fail 'usage: submit.ps1 --update <id> <draft.json>' }
-    $d = Check-Draft $draft 'patch'
+  '^--comment$' {
+    Import-Key
+    Assert-Id (Get-Arg 1) 'fix id'
+    if (-not (Get-Arg 2)) { Stop-Script 'usage: submit.ps1 --comment <id> <file.md> [--ack-sensitive]' }
+    $text = Read-TextFile (Resolve-UserPath (Get-Arg 2))
+    if ((Get-CodepointCount $text) -gt 5000) { Stop-Script 'error: comments are limited to 5,000 characters.' }
+    $payload = [ordered]@{ body = $text }
+    if ((Get-Arg 3) -ceq '--ack-sensitive') { $payload['ack_sensitive'] = $true }
+    $o = Get-Result (Invoke-Api POST "/fixes/$(Get-Arg 1)/comments" -Auth -Body (ConvertTo-Body $payload))
+    "Comment posted: $(Format-Value (Get-Or (Get-Field $o 'url') '(no url returned)'))"
+    break
+  }
+
+  '^--update$' {
+    Import-Key
+    Assert-Id (Get-Arg 1) 'fix id'
+    $id = Get-Arg 1
+    if (-not (Get-Arg 2)) { Stop-Script 'usage: submit.ps1 --update <id> <draft.json>' }
+    $draftPath = Resolve-UserPath (Get-Arg 2)
+    $draft = Read-Draft $draftPath 'patch'
     # Read the current version so edits made on the site since then are not overwritten.
-    $cur = Check-Response (Send GET "/fixes/$id" -Auth)
-    Say "updating: $(P $cur 'title') ($(P $cur 'status'))"
+    $current = Get-Result (Invoke-Api GET "/fixes/$id" -Auth)
+    "updating: $(Format-Value (Get-Field $current 'title')) ($(Format-Value (Get-Field $current 'status')))"
     # Only fields present in the draft are sent; status is never sent, so the fix keeps it.
     $patch = [ordered]@{}
-    foreach ($prop in $d.PSObject.Properties) {
-      if (@('title', 'summary', 'tags', 'ai_used', 'messages', 'kind', 'script', 'article', 'superseded_by') -contains $prop.Name) {
-        $patch[$prop.Name] = $prop.Value
+    foreach ($k in @($draft.Data.Keys)) {
+      if (@('title', 'summary', 'tags', 'ai_used', 'messages', 'kind', 'script', 'article', 'superseded_by') -ccontains $k) { $patch[$k] = $draft.Data[$k] }
+    }
+    $patch['if_version'] = Format-Value (Get-Field $current 'version')
+    $r = Invoke-Api PATCH "/fixes/$id" -Auth -Body (ConvertTo-Body $patch)
+    $respPath = Get-ResponsePath $draftPath '.update-response.json'
+    [IO.File]::WriteAllBytes($respPath, $r.Bytes)
+    Show-Result (Get-Result $r)
+    "saved:   $respPath"
+    break
+  }
+
+  '^--build$' {
+    if (-not (Get-Arg 1) -or (Get-Arg 1).StartsWith('--')) { Stop-Script 'usage: submit.ps1 --build <out.json> --title "..." --summary "..." --tags "a,b" --ai "..." --user q.md --assistant a.md' }
+    $outPath = Resolve-UserPath (Get-Arg 1)
+    $opt = @{}
+    $messages = New-Object Collections.ArrayList
+    for ($i = 2; $i -lt $argv.Count; $i += 2) {
+      $name = $argv[$i]
+      if ($i + 1 -ge $argv.Count) { Stop-Script "error: $name needs a value" }
+      $value = $argv[$i + 1]
+      switch -CaseSensitive ($name) {
+        '--user' { [void]$messages.Add([ordered]@{ role = 'user'; content = (Read-TextFile (Resolve-UserPath $value)) }) }
+        '--assistant' { [void]$messages.Add([ordered]@{ role = 'assistant'; content = (Read-TextFile (Resolve-UserPath $value)) }) }
+        { @('--title', '--summary', '--tags', '--ai', '--kind', '--status', '--script-filename', '--script-language') -ccontains $_ } { $opt[$name] = $value }
+        { @('--summary-file', '--script-file', '--article-file') -ccontains $_ } { $opt[$name] = Resolve-UserPath $value }
+        default { Stop-Script "error: unknown option $name (run submit.ps1 with no arguments for the list)" }
       }
     }
-    $patch['if_version'] = [string](P $cur 'version')
-    $resp = Response-Path $draft '.update-response.json'
-    $r = Send PATCH "/fixes/$id" (To-Json $patch) -Auth
-    Write-Text $resp $r.Text
-    if (-not (Ok $r)) { Show-Error $r; exit 1 }
-    Show-Result (From-Json $r.Text)
-    Say "saved:   $resp"
+    $kind = $opt['--kind']
+    if (-not $kind) { $kind = if ($opt['--script-file']) { 'script' } elseif ($opt['--article-file']) { 'article' } else { 'chat' } }
+    $d = [ordered]@{}
+    $d['title'] = Get-Text $opt['--title']
+    $d['summary'] = if ($opt['--summary-file']) { Read-TextFile $opt['--summary-file'] } else { Get-Text $opt['--summary'] }
+    $d['tags'] = @((Get-Text $opt['--tags']).Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($opt['--ai']) { $d['ai_used'] = $opt['--ai'] }
+    if ($kind -ne 'chat') { $d['kind'] = $kind }
+    if ($opt['--status']) { $d['status'] = $opt['--status'] }
+    if ($messages.Count -gt 0) { $d['messages'] = $messages }
+    if ($opt['--script-file']) {
+      $file = $opt['--script-file']
+      $ext = [IO.Path]::GetExtension($file).TrimStart('.').ToLowerInvariant()
+      $known = @{ ps1 = 'powershell'; py = 'python'; js = 'javascript'; ts = 'typescript'; yml = 'yaml'; ksh = 'sh'; bash = 'sh'; cmd = 'bat' }
+      $d['script'] = [ordered]@{
+        code     = Read-TextFile $file
+        filename = if ($opt['--script-filename']) { $opt['--script-filename'] } else { [IO.Path]::GetFileName($file) }
+        language = if ($opt['--script-language']) { $opt['--script-language'] } elseif ($known[$ext]) { $known[$ext] } elseif ($ext) { $ext } else { 'text' }
+      }
+    }
+    if ($opt['--article-file']) { $d['article'] = Read-TextFile $opt['--article-file'] }
+    $dir = Split-Path -Parent $outPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void](New-Item -ItemType Directory -Force -Path $dir) }
+    $bytes = $Utf8.GetBytes((ConvertTo-JsonText $d) + "`n")
+    [IO.File]::WriteAllBytes($outPath, $bytes)
+    "saved:   $outPath ($($bytes.Length) bytes)"
+    foreach ($m in $messages) { "  $($m['role']) message: $(Get-LineCount $m['content']) lines" }
+    if ($d.Contains('script')) { "  script $($d['script']['filename']) ($($d['script']['language'])): $(Get-LineCount $d['script']['code']) lines" }
+    if ($d.Contains('article')) { "  article: $(Get-LineCount $d['article']) lines" }
+    $problems = Get-DraftProblems $d 'new'
+    if ($bytes.Length -gt 3000000) { $problems.Add('draft is over the 3 MB request limit') }
+    if ($problems.Count -gt 0) {
+      Write-Err 'error: draft is not ready:'
+      foreach ($x in $problems) { Write-Err "  - $x" }
+      exit 2
+    }
+    'check:   ok'
+    break
+  }
+
+  '^$|^-' {
+    foreach ($line in [IO.File]::ReadAllLines($PSCommandPath)) {
+      if (-not $line.StartsWith('#')) { break }
+      Write-Err ($line -replace '^# ?', '')
+    }
+    exit 2
   }
 
   default {
-    Load-Key
-    $draft = $Cmd
-    [void](Check-Draft $draft 'new')
-    $bytes = [IO.File]::ReadAllBytes((Full-Path $draft))
+    Import-Key
+    $draftPath = Resolve-UserPath $command
+    $draft = Read-Draft $draftPath 'new'
     $sha = [Security.Cryptography.SHA256]::Create()
-    $idem = 'tfi-skill-' + (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '')
-    $resp = Response-Path $draft '.response.json'
-    $r = Send POST '/fixes' $bytes -Auth -Headers @{ 'Idempotency-Key' = $idem }
-    Write-Text $resp $r.Text
-    if (-not (Ok $r)) { Show-Error $r; exit 1 }
-    if ($r.Replayed) { Say 'note:    this draft was already submitted; showing the original result (no duplicate made).' }
-    Show-Result (From-Json $r.Text)
-    Say "saved:   $resp"
+    $hash = -join ($sha.ComputeHash($draft.Bytes) | ForEach-Object { $_.ToString('x2') })
+    $r = Invoke-Api POST '/fixes' -Auth -Body $draft.Bytes -IdempotencyKey "tfi-skill-$hash"
+    $respPath = Get-ResponsePath $draftPath '.response.json'
+    [IO.File]::WriteAllBytes($respPath, $r.Bytes)
+    $o = Get-Result $r
+    if ($r.Replayed) { 'note:    this draft was already submitted; showing the original result (no duplicate made).' }
+    Show-Result $o
+    "saved:   $respPath"
   }
 }
 exit 0

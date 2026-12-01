@@ -9,14 +9,7 @@ argument-hint: "<title of the fix>"
 
 Topic from the user: **$ARGUMENTS**
 
-Script (run it with no arguments for the full list of commands):
-- **Linux / macOS:** `~/.claude/skills/thatfixedit/submit.sh` (needs bash, curl and jq).
-- **Windows:** `submit.ps1`, which needs only the PowerShell built into Windows. Run it as
-  - from PowerShell: `powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.claude\skills\thatfixedit\submit.ps1" <arguments>`
-  - from Git Bash: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w ~/.claude/skills/thatfixedit/submit.ps1)" <arguments>`
-
-  Use `submit.ps1` on Windows even if bash is there, because `jq` usually isn't. Both scripts take the same arguments, print the same output and share the same settings and keys. **Wherever these instructions say `submit.sh`, on Windows run `submit.ps1` that way with the same arguments.**
-Server: whatever `submit.sh --site` reports. It is usually the user's own ThatFixedIt install. There is no default server: if none is set, every command stops without contacting anything. Never pick a server yourself, never suggest or use thatfixedit.info unless the user types that themselves, and use the server's address when you mention its pages.
+Script: `~/.claude/skills/thatfixedit/submit.sh` (run it with no arguments for the full list; on Windows use `submit.ps1`, see below)
 - `--connect` / `--connect-wait`: set up a key by approving it on the site (step 5)
 - `--check`: the account, its draft/publish setting and unread messages
 - `--search "<words>"` / `--show <id>`: look for an existing fix (step 1)
@@ -26,7 +19,15 @@ Server: whatever `submit.sh --site` reports. It is usually the user's own ThatFi
 - `--messages [n]` / `--mark-read <id>`: admin decisions and comments, then mark them read once shown
 - `--worked <id> [note]`, `--comment <id> <file.md>`: respond to someone else's fix (step 1)
 
+Server: whatever `submit.sh --site` reports. It is usually the user's own ThatFixedIt install. There is no default server: if none is set, every command stops without contacting anything. Never pick a server yourself, never suggest or use thatfixedit.info unless the user types that themselves, and use the server's address when you mention its pages.
+
 Drafts live in `~/thatfixedit/drafts/`.
+
+**On Windows**, use `submit.ps1` from the same folder wherever this document says `submit.sh`. It takes the same arguments, prints the same output and needs nothing installed (no bash, curl or jq):
+- from the PowerShell tool: `& "$HOME\.claude\skills\thatfixedit\submit.ps1" --check`
+- from a Bash tool on Windows (Git Bash): `powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE/.claude/skills/thatfixedit/submit.ps1" --check`
+- `~` in this document is the user's profile folder (`$HOME`), so keys are in `$HOME\.config\thatfixedit\` and drafts are in `$HOME\thatfixedit\drafts\`.
+- When telling the user to run something themselves, give them `submit.cmd` (same folder, same arguments): it works from PowerShell and Command Prompt whatever the script execution policy is.
 
 If the user is asking to correct or update something they already submitted, go to step 8 instead of creating a new entry.
 
@@ -86,16 +87,16 @@ Article: `"kind": "article"` and `"article": "<Markdown>"` instead of `messages`
         messages:[{role:"user",content:$q},{role:"assistant",content:$a}]}' > ~/thatfixedit/drafts/<file>.json
     # a script entry: ... --rawfile code load_test.sql '{kind:"script", ..., script:{code:$code, filename:"load_test.sql", language:"sql"}}'
     ```
-    On Windows (no `jq`), write these lines to a temporary `.ps1` file and run it with `powershell -NoProfile -ExecutionPolicy Bypass -File <it>`, so nothing is mangled by quoting. Use full paths: .NET file calls don't follow PowerShell's current folder. Read and write with UTF-8 without a BOM, as here; PowerShell's own `Get-Content`/`Out-File`/`>` change the encoding.
+  - On Windows there is no `jq`: use `submit.ps1 --build` instead. It reads the files as they are on disk, writes the draft, prints each part's line count and checks the result:
     ```powershell
-    $u8 = New-Object System.Text.UTF8Encoding $false
-    $q = [IO.File]::ReadAllText("C:\full\path\question.md", $u8)
-    $a = [IO.File]::ReadAllText("C:\full\path\answer.md", $u8)
-    $draft = [ordered]@{ title = "..."; summary = "..."; tags = @("...", "..."); ai_used = "Claude Opus 5.5"
-      messages = @([ordered]@{ role = "user"; content = $q }, [ordered]@{ role = "assistant"; content = $a }) }
-    # a script entry: kind = "script"; script = [ordered]@{ code = [IO.File]::ReadAllText("C:\...\load_test.sql", $u8); filename = "load_test.sql"; language = "sql" }
-    [IO.File]::WriteAllText("$HOME\thatfixedit\drafts\<file>.json", ($draft | ConvertTo-Json -Depth 10), $u8)
+    & "$HOME\.claude\skills\thatfixedit\submit.cmd" --build "$HOME\thatfixedit\drafts\<file>.json" `
+      --title "..." --summary "..." --tags "aix,printing,7.2" --ai "Claude Opus 5.5" `
+      --user question.md --assistant answer.md
+    # a script entry: add  --script-file load_test.sql --script-language sql   (--user/--assistant are then optional)
+    # an article:     use  --article-file article.md   instead of --user/--assistant
+    # a long summary: use  --summary-file summary.md   instead of --summary
     ```
+    Write the temporary files as UTF-8.
   - The private-details pass in step 3 applies to the full file contents too.
 - Leave out `status` so the account setting decides, unless the user asked for a draft (`"draft"`) or to publish (`"published"`).
 - Never set `ack_sensitive` unless the user explicitly says to after seeing the server's warnings.
@@ -130,7 +131,7 @@ Run `~/.claude/skills/thatfixedit/submit.sh --check`.
   1. If no server is set yet (`--site` says "none set", or a command says "no ThatFixedIt server is set"), ask the user for their ThatFixedIt server's address and wait for their answer. Don't offer an example that is a real site, and don't suggest thatfixedit.info. The address isn't secret.
   2. Run `submit.sh --connect --url <server>` and give the user the link and code it prints. Ask them to open the link, check that the code matches and click **Approve**.
   3. Run `submit.sh --connect-wait` (allow it up to 15 minutes; run it in the background or with a long timeout). It saves the key to `~/.config/thatfixedit/token-<host>`, makes that server the default, and never prints the key.
-  4. If the user prefers, they can instead create a key on `<server>/account`, save it to the file `--site` names, and run `submit.sh --site <server>`. Never ask the user to paste a key into the chat.
+  4. If the user prefers, they can instead create a key on `<server>/account`, save it to the file `--site` names, and run `submit.sh --site <server>`. On Windows they can instead run `submit.cmd --save-key --url <server>` in their own terminal, which asks for the key with a hidden prompt. Never ask the user to paste a key into the chat.
 - A plain `http://` server other than localhost is refused, because the key would cross the network unencrypted. Tell the user to put the server behind HTTPS. Only if they explicitly accept the risk, run the command with `THATFIXEDIT_ALLOW_HTTP=1`.
 
 ## 6. Review with the user
