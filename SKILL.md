@@ -1,6 +1,6 @@
 ---
 name: thatfixedit
-description: Write up the issue solved in this session as a ThatFixedIt entry (a Q&A, a script or an article), review it with the user, then submit it through the API of the user's ThatFixedIt server (their own install or thatfixedit.info).
+description: Write up the issue solved in this session as a ThatFixedIt entry (a Q&A, a script or an article), review it with the user, then submit it through the API of the user's ThatFixedIt server (the one they set up).
 disable-model-invocation: true
 argument-hint: "<title of the fix>"
 ---
