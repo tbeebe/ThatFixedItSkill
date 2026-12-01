@@ -66,7 +66,7 @@ normalize_url() {
   fi
   local scheme=${BASH_REMATCH[1]} host=${BASH_REMATCH[2]}
   if [[ $scheme == http ]]; then
-    case ${host,,} in
+    case $(printf %s "$host" | tr "[:upper:]" "[:lower:]") in
       localhost|127.0.0.1|\[::1\]) ;;
       *) if [[ ${THATFIXEDIT_ALLOW_HTTP:-} != 1 ]]; then
            echo "error: $u is plain http://, so the key would cross the network unencrypted." >&2
@@ -83,7 +83,7 @@ normalize_url() {
 host_id() {
   local h=${1#*://}
   h=${h%%/*}
-  h=${h,,}
+  h=$(printf %s "$h" | tr "[:upper:]" "[:lower:]")
   printf '%s\n' "${h//[^a-z0-9.-]/_}"
 }
 

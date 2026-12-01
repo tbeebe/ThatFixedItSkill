@@ -23,7 +23,7 @@ url=${url:-https://thatfixedit.info}
 [[ $url == *://* ]] || url="https://$url"
 host=${url#*://}
 host=${host%%/*}
-host=${host,,}
+host=$(printf %s "$host" | tr "[:upper:]" "[:lower:]")
 host=${host//[^a-z0-9.-]/_}
 
 files=("${THATFIXEDIT_TOKEN_FILE:-}" "$dir/mcp-token-$host" "$dir/token-$host")
