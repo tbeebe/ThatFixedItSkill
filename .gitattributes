@@ -1,0 +1,5 @@
+# Shell scripts must keep LF endings even when cloned on Windows, or bash refuses to run them.
+*.sh  text eol=lf
+*.cmd text eol=crlf
+*.ps1 text
+*.md  text

@@ -21,6 +21,12 @@ Script: `~/.claude/skills/thatfixedit/submit.sh` (run it with no arguments for t
 
 Drafts live in `~/thatfixedit/drafts/`.
 
+**On Windows**, use `submit.ps1` from the same folder wherever this document says `submit.sh`. It takes the same arguments, prints the same output and needs nothing installed (no bash, curl or jq):
+- from the PowerShell tool: `& "$HOME\.claude\skills\thatfixedit\submit.ps1" --check`
+- from a Bash tool on Windows (Git Bash): `powershell -NoProfile -ExecutionPolicy Bypass -File "$USERPROFILE/.claude/skills/thatfixedit/submit.ps1" --check`
+- `~` in this document is the user's profile folder (`$HOME`), so the key is `$HOME\.config\thatfixedit\token` and drafts are in `$HOME\thatfixedit\drafts\`.
+- When telling the user to run something themselves, give them `submit.cmd` (same folder, same arguments): it works from PowerShell and Command Prompt whatever the script execution policy is.
+
 If the user is asking to correct or update something they already submitted, go to step 8 instead of creating a new entry.
 
 ## 1. Find the fix, then search the site
@@ -79,6 +85,16 @@ Article: `"kind": "article"` and `"article": "<Markdown>"` instead of `messages`
         messages:[{role:"user",content:$q},{role:"assistant",content:$a}]}' > ~/thatfixedit/drafts/<file>.json
     # a script entry: ... --rawfile code load_test.sql '{kind:"script", ..., script:{code:$code, filename:"load_test.sql", language:"sql"}}'
     ```
+  - On Windows there is no `jq`: use `submit.ps1 --build` instead. It reads the files as they are on disk, writes the draft, prints each part's line count and checks the result:
+    ```powershell
+    & "$HOME\.claude\skills\thatfixedit\submit.ps1" --build "$HOME\thatfixedit\drafts\<file>.json" `
+      --title "..." --summary "..." --tags "aix,printing,7.2" --ai "Claude Opus 5.5" `
+      --user question.md --assistant answer.md
+    # a script entry: add  --script-file load_test.sql --script-language sql   (--user/--assistant are then optional)
+    # an article:     use  --article-file article.md   instead of --user/--assistant
+    # a long summary: use  --summary-file summary.md   instead of --summary
+    ```
+    Write the temporary files as UTF-8.
   - The private-details pass in step 3 applies to the full file contents too.
 - Leave out `status` so the account setting decides, unless the user asked for a draft (`"draft"`) or to publish (`"published"`).
 - Never set `ack_sensitive` unless the user explicitly says to after seeing the server's warnings.
@@ -110,7 +126,7 @@ Run `~/.claude/skills/thatfixedit/submit.sh --check`.
 - If there is no key (or it was revoked), set one up with the user's approval, without anyone copying a key:
   1. Run `submit.sh --connect` and give the user the link and code it prints. Ask them to open the link, check that the code matches and click **Approve**.
   2. Run `submit.sh --connect-wait` (allow it up to 15 minutes; run it in the background or with a long timeout). It saves the key to `~/.config/thatfixedit/token` and never prints it.
-  3. If the user prefers, they can instead create a key on https://thatfixedit.info/account and save it to that file themselves. Never ask the user to paste a key into the chat.
+  3. If the user prefers, they can instead create a key on https://thatfixedit.info/account and save it to that file themselves (on Windows: run `submit.cmd --save-key` in their own terminal, which asks for the key with a hidden prompt). Never ask the user to paste a key into the chat.
 
 ## 6. Review with the user
 
